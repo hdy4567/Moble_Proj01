@@ -48,7 +48,7 @@ namespace Moble_Proj01.Form
             gMapControl1.HelperLineOption = GMap.NET.WindowsForms.HelperLineOptions.DontShow;
             gMapControl1.LevelsKeepInMemory = 5;
             gMapControl1.Location = new Point(0, 0);
-            gMapControl1.Margin = new Padding(2, 2, 2, 2);
+            gMapControl1.Margin = new Padding(2);
             gMapControl1.MarkersEnabled = true;
             gMapControl1.MaxZoom = 2;
             gMapControl1.MinZoom = 2;
@@ -69,7 +69,7 @@ namespace Moble_Proj01.Form
             // button1
             // 
             button1.Location = new Point(555, 290);
-            button1.Margin = new Padding(2, 2, 2, 2);
+            button1.Margin = new Padding(2);
             button1.Name = "button1";
             button1.Size = new Size(52, 43);
             button1.TabIndex = 1;
@@ -78,7 +78,7 @@ namespace Moble_Proj01.Form
             // button2
             // 
             button2.Location = new Point(611, 290);
-            button2.Margin = new Padding(2, 2, 2, 2);
+            button2.Margin = new Padding(2);
             button2.Name = "button2";
             button2.Size = new Size(52, 43);
             button2.TabIndex = 2;
@@ -87,7 +87,7 @@ namespace Moble_Proj01.Form
             // button3
             // 
             button3.Location = new Point(667, 290);
-            button3.Margin = new Padding(2, 2, 2, 2);
+            button3.Margin = new Padding(2);
             button3.Name = "button3";
             button3.Size = new Size(52, 43);
             button3.TabIndex = 3;
@@ -96,7 +96,7 @@ namespace Moble_Proj01.Form
             // button4
             // 
             button4.Location = new Point(611, 243);
-            button4.Margin = new Padding(2, 2, 2, 2);
+            button4.Margin = new Padding(2);
             button4.Name = "button4";
             button4.Size = new Size(52, 43);
             button4.TabIndex = 4;
@@ -109,7 +109,7 @@ namespace Moble_Proj01.Form
             label2.Location = new Point(30, 15);
             label2.Margin = new Padding(2, 0, 2, 0);
             label2.Name = "label2";
-            label2.Size = new Size(92, 31);
+            label2.Size = new Size(106, 31);
             label2.TabIndex = 6;
             // 
             // MapView
@@ -123,7 +123,7 @@ namespace Moble_Proj01.Form
             Controls.Add(button2);
             Controls.Add(button1);
             Controls.Add(gMapControl1);
-            Margin = new Padding(2, 2, 2, 2);
+            Margin = new Padding(2);
             Name = "MapView";
             Text = "MapView";
             Load += MapView_Load;

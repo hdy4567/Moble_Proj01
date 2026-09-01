@@ -38,54 +38,45 @@ namespace Moble_Proj01.Form
         private Bitmap others = Properties.Resources.others;
         private Bitmap main = Properties.Resources.main;
 
-        /// <summary>
-        /// 마우스/마우스휠을 통한 지도 줌 기능(확대/축소)의 활성화 여부를 제어하는 메서드입니다.
-        /// </summary>
+        /// <summary> 마우스/마우스휠을 통한 지도 줌 기능(확대/축소)의 활성화 여부를 제어하는 메서드입니다.  </summary>
         /// <param name="enable">true일 경우 마우스 줌 가능 모드, false일 경우 마우스 줌 불가능 모드</param>
         public void SetZoomMode(bool enable)
         {
             this.gMapControl1.MouseWheelZoomEnabled = enable;
         }
 
+        
+        private PointLatLng center = new PointLatLng(37.5665, 126.9780); // 플레이 위치
 
-
-
-
-
-
-
-        private PointLatLng center = new PointLatLng(37.5665, 126.9780);
-
-        private int form_Index = 2;
+        private int form_Index = 2; // 폼 인덱스
 
         // 방향 데이터 저장 전역변수
         private float mainAngle = 0f;
-        // 점수 전역 
         private int score = 0;
 
 
         //  파괴된 비행기 ID를 보관
         private HashSet<string> destroyedFlights = new HashSet<string>();
 
-        private int Score
+        private int Score // 프로퍼티
         {
-            get => score;
-            set
-            {
-                score = value;
-                if (label2 != null)
-                    label2.Text = $"Count: {score}";
-            }
+            get => Score;
+            set { 
+                Score = value; 
+                label2.Text = $"Count : {Score}"; }
         }
 
         public MapView()
         {
             InitializeComponent();
+            // data 이벤트 구독, 실시간 데이터 수신용
+            Map_Data.OnFlightDataUpdated += Map_Data_OnFlightDataUpdated;
 
             // OSM 타일 서버 차단 방지용 UserAgent 설정 (반드시 타일 다운로드 요청 전에 설정되어야 함)
             GMapProvider.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GMap.NET/1.0";
 
-            // 1. 입체 산악 릴리프/음영 특화 GoogleTerrainMapProvider 사용
+            /// <summary> 지도 디자인 (패시브) </summary>
+            //입체 산악 릴리프 / 음영 특화 맵 고르기
             // this.gMapControl1.MapProvider = GMap.NET.MapProviders.GoogleTerrainMapProvider.Instance;
             this.gMapControl1.MapProvider = GMap.NET.MapProviders.OpenStreetMapProvider.Instance;
 
@@ -93,56 +84,45 @@ namespace Moble_Proj01.Form
             this.gMapControl1.MaxZoom = 24;
             this.gMapControl1.Zoom = 7;
 
-            this.gMapControl1.MouseWheelZoomType = MouseWheelZoomType.MousePositionWithoutCenter;
-            SetZoomMode(false);
-
-
-            this.gMapControl1.DragButton = MouseButtons.Left;
-
-            // 프로젝트 폴더 하위의 Properties\MapCache를 가리키도록 설정
-            string cachePath = System.IO.Path.Combine(Application.StartupPath, "..", "..", "..", "Properties", "MapCache");
-            if (!System.IO.Directory.Exists(cachePath))
-            {
-                System.IO.Directory.CreateDirectory(cachePath);
-            }
-            this.gMapControl1.CacheLocation = cachePath;
-
-            // 로컬 캐시가 이미 존재한다면 인터넷 다운로드 없이 캐시 타일을 먼저 사용하도록 설정
-            GMap.NET.GMaps.Instance.Mode = GMap.NET.AccessMode.ServerAndCache;
-
-            // 2. 반전 모드 해제 (흰색 탈색 방지)
-            this.gMapControl1.NegativeMode = true;
-
-            // 3. 입체 산악 색감을 살리는 딥 톤 & 그린/블루 살리기 ColorMatrix
-            this.gMapControl1.ColorMatrix = new System.Drawing.Imaging.ColorMatrix(new float[][]
-            {
-                new float[] { 0.85f, 0.0f,  0.0f,  0.0f, 0.0f },
-                new float[] { 0.0f,  1.15f, 0.0f,  0.0f, 0.0f },
-                new float[] { 0.0f,  0.0f,  0.9f,  0.0f, 0.0f },
-                new float[] { 0.0f,  0.0f,  0.0f,  1.0f, 0.0f },
-                new float[] { -0.3f, -0.3f, -0.3f, 0.0f, 1.0f }
-                // 5번째 배열의 4번쨰 요소는 투명도, 5번째는 고정값
-            });
-
-
-            // 프로그램 종료 시, 
-
-
-            // 가장 중앙점 이름 재활용과 부모 자원을 지원받으면서, 인자만 바꾸고 싶음.
-            //gMapControl1.CenterPen = new Pen(Color.Red, 3);
-
-            // 레이다
 
             // 마커 오버레이 초기화 및 추가
             markerOverlay = new GMapOverlay("flights");
             this.gMapControl1.Overlays.Add(markerOverlay);
 
-            // 이벤트 구독, 실시간 데이터 수신용
-            Map_Data.OnFlightDataUpdated += Map_Data_OnFlightDataUpdated;
 
+
+
+
+
+            /// <summary> 지도 기능 (액티브) </summary>
+            // 마우스 통한 줌/아웃 시, 커서 이동 이벤트 차단
+            this.gMapControl1.MouseWheelZoomType = MouseWheelZoomType.MousePositionWithoutCenter;
+            SetZoomMode(false);
+            this.gMapControl1.DragButton = MouseButtons.Left;
+
+            string cachePath = System.IO.Path.Combine(Application.StartupPath, "..", "..", "..", "Properties", "MapCache");
+
+            // 로컬 캐시가 이미 존재한다면 인터넷 다운로드 없이 캐시 타일을 먼저 사용하도록 설정
+            GMap.NET.GMaps.Instance.Mode = GMap.NET.AccessMode.ServerAndCache;
+            if (!System.IO.Directory.Exists(cachePath))
+            {
+                System.IO.Directory.CreateDirectory(cachePath);
+            }
+            // 프로젝트 폴더 하위의 Properties\MapCache를 가리키도록 설정
+            this.gMapControl1.CacheLocation = cachePath;
+
+
+            // 키보드 입력에 따라 중앙 시점 이동 
             this.KeyPreview = true;
             this.KeyDown += Map_View_KeyDown;
+
+
         }
+
+
+
+
+
 
         public MapView(int index) : this()
         {
@@ -153,36 +133,6 @@ namespace Moble_Proj01.Form
             button2.FlatAppearance.BorderSize = 3;
             button3.FlatAppearance.BorderSize = 3;
             button4.FlatAppearance.BorderSize = 3;
-
-
-
-            // @ 이 문제는 아님. 윈폼에서 마커들을 화면에 그리려면 근본적으로 반드시 '오버레이' 레이어가 필요함. 
-            //GMapOverlay markerOverlay;
-
-            //private void gMapControl1_MouseClick(object sender, MouseEventArgs e)
-            //{
-
-            //    if (e.Button == MouseButtons.Left)
-            //    {
-            //        // 클릭한 윈폼 UI의 화면 픽셀 좌표(X, Y)를 실제 지도의 위도/경도로 변환
-            //        PointLatLng point = gMapControl1.FromLocalToLatLng(e.X, e.Y);
-
-            //        // 윈폼 전용 작은 빨간색 구글 마커 생성
-            //        GMapMarker marker = new GMarkerGoogle(point, GMarkerGoogleType.red_small);
-
-            //        // 오버레이 공책에 마커를 추가하여 화면에 즉시 렌더링
-            //        markerOverlay.Markers.Add(marker);
-            //    }
-            //}
-
-            //gMapControl1.MapProvider = GMap.NET.MapProviders.GoogleMapProvider.Instance;
-            //gMapControl1.MapProvider = GMap.NET.MapProviders.OpenCycleTransportMapProvider.Instance;
-            //gMapControl1.MapProvider = GMap.NET.MapProviders.GoogleMapProvider.Instance;
-
-            // 프로퍼티
-            //gMapControl1.ShowCenter = false;
-            //gMapControl1.MapProvider = GMapProviders.GoogleMap;
-
 
 
         }
