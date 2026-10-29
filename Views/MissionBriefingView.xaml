@@ -1,0 +1,177 @@
+<UserControl x:Class="Moble_Proj01.Views.MissionBriefingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+             mc:Ignorable="d" 
+             d:DesignHeight="700" d:DesignWidth="1000"
+             Background="#0B111E">
+    <UserControl.Resources>
+        <!-- 사이버펑크 버튼 스타일 -->
+        <Style x:Key="CyberCardButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#131F33"/>
+            <Setter Property="Foreground" Value="#38BDF8"/>
+            <Setter Property="BorderBrush" Value="#0284C7"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                BorderBrush="{TemplateBinding BorderBrush}" 
+                                BorderThickness="{TemplateBinding BorderThickness}" 
+                                CornerRadius="8" Padding="14,10">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#1E293B"/>
+                                <Setter TargetName="border" Property="BorderBrush" Value="#38BDF8"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#0F172A"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ActionButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#059669"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                CornerRadius="8" Padding="24,12">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#10B981"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid Margin="40,30,40,40">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- 1. 헤더 섹션 -->
+            <StackPanel Grid.Row="0" Margin="0,0,0,25">
+                <TextBlock Text="[ TOP SECRET // MISSION BRIEFING ]" 
+                           Foreground="#10B981" FontWeight="Bold" FontSize="13" Margin="0,0,0,6"/>
+                <TextBlock Text="Moble_Proj01 : Tactical Air Radar" 
+                           Foreground="#F8FAFC" FontWeight="ExtraBold" FontSize="32" Margin="0,0,0,10"/>
+                <TextBlock Text="실시간 OpenSky 항공기 추적 레이더 및 공역 요격 전술 시뮬레이션 시스템" 
+                           Foreground="#94A3B8" FontSize="15" TextWrapping="Wrap"/>
+            </StackPanel>
+
+            <!-- 2. 프로젝트 링크 카드 섹션 -->
+            <Border Grid.Row="1" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="12" Padding="20" Margin="0,0,0,25">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="PROJECT ARCHIVES &amp; SPECIFICATIONS" Foreground="#38BDF8" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,14"/>
+                    <UniformGrid Grid.Row="1" Columns="3">
+                        <!-- GitHub 카드 -->
+                        <Button Style="{StaticResource CyberCardButtonStyle}" Margin="0,0,10,0" Click="BtnGithub_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="🌐" FontSize="16" Margin="0,0,8,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="GitHub Repository" FontWeight="Bold" Foreground="#F8FAFC"/>
+                                    <TextBlock Text="hdy4567/Moble_Proj01" FontSize="11" Foreground="#64748B"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Notion 카드 -->
+                        <Button Style="{StaticResource CyberCardButtonStyle}" Margin="5,0,5,0" Click="BtnNotion_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="📋" FontSize="16" Margin="0,0,8,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="Notion Document" FontWeight="Bold" Foreground="#F8FAFC"/>
+                                    <TextBlock Text="Layer-1 System Spec" FontSize="11" Foreground="#64748B"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Figma 카드 -->
+                        <Button Style="{StaticResource CyberCardButtonStyle}" Margin="10,0,0,0" Click="BtnFigma_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="🎨" FontSize="16" Margin="0,0,8,0"/>
+                                <StackPanel>
+                                    <TextBlock Text="Figma Board" FontWeight="Bold" Foreground="#F8FAFC"/>
+                                    <TextBlock Text="UI/UX Architecture" FontSize="11" Foreground="#64748B"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
+                </Grid>
+            </Border>
+
+            <!-- 3. 시스템 아키텍처 개요 카드 -->
+            <Border Grid.Row="2" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="12" Padding="24" Margin="0,0,0,25">
+                <StackPanel>
+                    <TextBlock Text="SYSTEM ARCHITECTURE &amp; CAPABILITIES" Foreground="#F59E0B" FontWeight="Bold" FontSize="13" Margin="0,0,0,15"/>
+
+                    <Grid Margin="0,0,0,15">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 핵심 기능 -->
+                        <Border Grid.Column="0" Background="#131F33" CornerRadius="8" Padding="15" Margin="0,0,10,0">
+                            <StackPanel>
+                                <TextBlock Text="⚡ 실시간 오픈스카이 레이더 링크" FontWeight="Bold" Foreground="#38BDF8" Margin="0,0,0,8"/>
+                                <TextBlock Text="• 대한민국 상공(위도 33~38.5, 경도 124.5~131.5) 항공기 실시간 수신&#x0a;• 실시간 침로(TrueTrack) 각도 동적 회전 렌더링&#x0a;• R-Tree 2차원 공간 인덱싱을 통한 O(log N) 고속 충돌 감지" 
+                                           Foreground="#CBD5E1" FontSize="13" LineHeight="20"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 요격 메커니즘 -->
+                        <Border Grid.Column="1" Background="#131F33" CornerRadius="8" Padding="15" Margin="10,0,0,0">
+                            <StackPanel>
+                                <TextBlock Text="🎯 범퍼카 에너지 쉴드 (0.3° Field)" FontWeight="Bold" Foreground="#EC4899" Margin="0,0,0,8"/>
+                                <TextBlock Text="• 플레이어 기체 중심 반경 0.3도 전술 에너지 돔 형성&#x0a;• 사거리 진입 항공기 자동 락온(Lock-On) 및 충돌 요격&#x0a;• 요격된 항공기 블랙리스트 관리 및 실시간 폭발 파티클 렌더링" 
+                                           Foreground="#CBD5E1" FontSize="13" LineHeight="20"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <!-- 단축키 안내 -->
+                    <Border Background="#1E293B" CornerRadius="8" Padding="12,10">
+                        <TextBlock Text="💡 조작 가이드: 키보드 방향키 [↑][↓][←][→] 또는 [W][A][S][D]로 플레이어 기체를 조작할 수 있습니다." 
+                                   Foreground="#94A3B8" FontSize="13"/>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 4. 다음 단계 진행 버튼 -->
+            <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Style="{StaticResource ActionButtonStyle}" Click="BtnNext_Click">
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="PRE-FLIGHT CHECK (다음) ▶" FontSize="14"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</UserControl>
+

@@ -1,0 +1,214 @@
+<UserControl x:Class="Moble_Proj01.Views.TacticalRadarView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+             xmlns:controls="clr-namespace:Moble_Proj01.Controls"
+             mc:Ignorable="d" 
+             d:DesignHeight="720" d:DesignWidth="1100"
+             Focusable="True"
+             Background="#0A0E17">
+
+    <UserControl.Resources>
+        <!-- 사이버 방향키 버튼 스타일 -->
+        <Style x:Key="DPadButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#1E293B"/>
+            <Setter Property="Foreground" Value="#38BDF8"/>
+            <Setter Property="BorderBrush" Value="#0284C7"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="FontWeight" Value="ExtraBold"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Width" Value="48"/>
+            <Setter Property="Height" Value="48"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                BorderBrush="{TemplateBinding BorderBrush}" 
+                                BorderThickness="{TemplateBinding BorderThickness}" 
+                                CornerRadius="8">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#0284C7"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#0369A1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 토글 버튼 스타일 -->
+        <Style x:Key="HudToggleButtonStyle" TargetType="Primitives:ToggleButton"
+               xmlns:Primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework">
+            <Setter Property="Background" Value="#131F33"/>
+            <Setter Property="Foreground" Value="#94A3B8"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Primitives:ToggleButton">
+                        <Border x:Name="border" Background="{TemplateBinding Background}" 
+                                BorderBrush="{TemplateBinding BorderBrush}" 
+                                BorderThickness="{TemplateBinding BorderThickness}" 
+                                CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#0F394D"/>
+                                <Setter TargetName="border" Property="BorderBrush" Value="#38BDF8"/>
+                                <Setter Property="Foreground" Value="#38BDF8"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <!-- 1. 핵심 하드웨어 가속 레이더 캔버스 (전체 화면 배경 채움) -->
+        <controls:RadarCanvas x:Name="RadarDisplay" Focusable="False"/>
+
+        <!-- 2. 상단 HUD 대시보드 오버레이 -->
+        <Border VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="20,15,20,0"
+                Background="#D90F172A" BorderBrush="#263852" BorderThickness="1" CornerRadius="10" Padding="18,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- 좌측 타이틀 & 실시간 핑 -->
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="10" Height="10" Fill="#10B981" Margin="0,0,8,0"/>
+                        <TextBlock Text="TACTICAL AIR RADAR // ACTIVE" Foreground="#38BDF8" FontWeight="ExtraBold" FontSize="14"/>
+                    </StackPanel>
+                    <TextBlock x:Name="TxtStatus" Text="CONNECTING TO OPENSKY API..." Foreground="#94A3B8" FontSize="11" Margin="18,2,0,0"/>
+                </StackPanel>
+
+                <!-- 중앙 대형 네온 격추 스코어 카운터 -->
+                <Border Grid.Column="1" HorizontalAlignment="Center" Background="#0B132B" 
+                        BorderBrush="#1C2D4A" BorderThickness="1.5" CornerRadius="8" Padding="25,4">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="DESTROYED :" Foreground="#94A3B8" FontWeight="Bold" FontSize="14" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="TxtScore" Text="0" Foreground="#F43F5E" FontWeight="ExtraBold" FontSize="26" FontFamily="Consolas, Segoe UI" VerticalAlignment="Center"/>
+                        <TextBlock Text=" TARGETS" Foreground="#F43F5E" FontWeight="Bold" FontSize="13" VerticalAlignment="Center" Margin="6,3,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 우측 항공기 수, 자가회복 인디케이터 & 리셋 버튼 -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- 자가 회복 모니터 배지 -->
+                    <Border Background="#0F382C" BorderBrush="#10B981" BorderThickness="1" CornerRadius="6" Padding="10,5" Margin="0,0,8,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="🛡️ HEALED: " Foreground="#10B981" FontSize="11" FontWeight="Bold"/>
+                            <TextBlock x:Name="TxtHealCount" Text="0" Foreground="#34D399" FontSize="12" FontWeight="ExtraBold" Margin="0,0,6,0"/>
+                            <TextBlock Text="| FIT: " Foreground="#10B981" FontSize="11" FontWeight="Bold"/>
+                            <TextBlock x:Name="TxtIntegrity" Text="100%" Foreground="#34D399" FontSize="12" FontWeight="ExtraBold"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="#131F33" CornerRadius="6" Padding="10,6" Margin="0,0,8,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="CONTACTS: " Foreground="#94A3B8" FontSize="11" FontWeight="Bold"/>
+                            <TextBlock x:Name="TxtContactCount" Text="0" Foreground="#38BDF8" FontSize="12" FontWeight="ExtraBold"/>
+                        </StackPanel>
+                    </Border>
+                    <Button Content="CENTER ⌖" Background="#1E293B" Foreground="#38BDF8" BorderBrush="#0284C7" 
+                            BorderThickness="1" Padding="10,6" FontWeight="Bold" FontSize="11" Click="BtnCenter_Click" Cursor="Hand"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 3. 좌측 하단 기체 전술 데이터 HUD -->
+        <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="20,0,0,20"
+                Background="#D90F172A" BorderBrush="#263852" BorderThickness="1" CornerRadius="10" Padding="16,12" Width="270">
+            <StackPanel>
+                <TextBlock Text="FLIGHT TELEMETRY" Foreground="#38BDF8" FontWeight="ExtraBold" FontSize="12" Margin="0,0,0,8"/>
+                
+                <Grid Margin="0,2">
+                    <TextBlock Text="LATITUDE" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtLat" Text="37.5665° N" Foreground="#F8FAFC" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="LONGITUDE" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtLng" Text="126.9780° E" Foreground="#F8FAFC" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="HEADING" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtHeading" Text="000° (NORTH)" Foreground="#10B981" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="INTERCEPT RANGE" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock Text="0.300° (~33 KM)" Foreground="#EC4899" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="ZOOM LEVEL" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtZoom" Text="8" Foreground="#F8FAFC" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="SELF-HEALING" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtHealStatus" Text="GUARD ACTIVE (NOMINAL)" Foreground="#10B981" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 4. 우측 하단 컨트롤러 & 레이더 필터 패널 -->
+        <Border VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,20,20"
+                Background="#D90F172A" BorderBrush="#263852" BorderThickness="1" CornerRadius="10" Padding="14">
+            <StackPanel HorizontalAlignment="Center">
+                <!-- 상단 필터 토글 -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,12">
+                    <ToggleButton x:Name="ToggleSweep" Style="{StaticResource HudToggleButtonStyle}" Content="SWEEP" IsChecked="True" Margin="0,0,5,0" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
+                    <ToggleButton x:Name="ToggleRings" Style="{StaticResource HudToggleButtonStyle}" Content="RINGS" IsChecked="True" Margin="0,0,5,0" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
+                    <ToggleButton x:Name="ToggleTags" Style="{StaticResource HudToggleButtonStyle}" Content="TAGS" IsChecked="True" Margin="0,0,5,0" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
+                    <ToggleButton x:Name="ToggleShield" Style="{StaticResource HudToggleButtonStyle}" Content="SHIELD" IsChecked="True" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
+                </StackPanel>
+
+                <!-- D-Pad 방향키 버튼 그리드 -->
+                <Grid Width="150" Height="150">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- UP -->
+                    <Button Grid.Row="0" Grid.Column="1" Style="{StaticResource DPadButtonStyle}" Content="▲" Click="BtnMoveUp_Click"/>
+                    <!-- LEFT -->
+                    <Button Grid.Row="1" Grid.Column="0" Style="{StaticResource DPadButtonStyle}" Content="◀" Click="BtnMoveLeft_Click"/>
+                    <!-- CENTER ZOOM IN/OUT -->
+                    <StackPanel Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center">
+                        <Button Content="+" Width="36" Height="22" Background="#0F172A" Foreground="#38BDF8" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,2" Click="BtnZoomIn_Click" Cursor="Hand" FontWeight="Bold"/>
+                        <Button Content="-" Width="36" Height="22" Background="#0F172A" Foreground="#38BDF8" BorderBrush="#334155" BorderThickness="1" Click="BtnZoomOut_Click" Cursor="Hand" FontWeight="Bold"/>
+                    </StackPanel>
+                    <!-- RIGHT -->
+                    <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource DPadButtonStyle}" Content="▶" Click="BtnMoveRight_Click"/>
+                    <!-- DOWN -->
+                    <Button Grid.Row="2" Grid.Column="1" Style="{StaticResource DPadButtonStyle}" Content="▼" Click="BtnMoveDown_Click"/>
+                </Grid>
+                
+                <TextBlock Text="KEYBOARD: [↑][↓][←][→] OR [W][A][S][D]" Foreground="#64748B" FontSize="10" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

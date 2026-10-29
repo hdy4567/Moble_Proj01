@@ -1,0 +1,592 @@
+using GMap.NET;
+using GMap.NET.MapProviders;
+using GMap.NET.Projections;
+using GMap.NET.WindowsForms;
+using GMap.NET.WindowsForms.Markers;
+using Moble_Proj01.Data; // 데이터 폴더 참조
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Data;
+using System.Data.Entity.Migrations.Model;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+
+namespace Moble_Proj01.Form
+{
+    public partial class MapView : System.Windows.Forms.Form
+    {
+        private GMapOverlay markerOverlay;
+        private Map_Data dataForm;
+        private Dictionary<string, DTO_flight> flight_Dict = new Dictionary<string, DTO_flight>();
+        private RTreeNode rtreeRoot = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
+
+
+
+        //private Bitmap others_png = new Bitmap(@"C:\Users\moble\source\repos\hdy4567\Moble_Proj01\assets\main.png");
+        //private Bitmap main_png = new Bitmap(@"C:\Users\함동윤\source\repos\hdy4567\Moble_Proj01\assets\main.png");
+        //C:\Users\moble\source\repos\hdy4567\Moble_Proj01\Resources\others.png
+
+        // 상대 경로로 수정.
+        private Bitmap others = Properties.Resources.others;
+        private Bitmap main = Properties.Resources.main;
+
+        /// <summary> 마우스/마우스휠을 통한 지도 줌 기능(확대/축소)의 활성화 여부를 제어하는 메서드입니다.  </summary>
+        /// <param name="enable">true일 경우 마우스 줌 가능 모드, false일 경우 마우스 줌 불가능 모드</param>
+        public void SetZoomMode(bool enable)
+        {
+            this.gMapControl1.MouseWheelZoomEnabled = enable;
+        }
+
+        
+        private PointLatLng center = new PointLatLng(37.5665, 126.9780); // 플레이 위치
+        private int form_Index = 2; // 폼 인덱스
+
+        // User 방향 데이터 저장 전역변수
+        private float mainAngle = 0f;
+        private int score = 0;
+
+
+        //  파괴된 비행기 ID를 보관
+        private HashSet<string> destroyedFlights = new HashSet<string>();
+        private int Score // 프로퍼티
+        {
+            get => score; // ↩️ 대문자 Score가 아닌 소문자 전역 변수 score를 반환
+            set
+            {
+                score = value; // ↩️ 소문자 전역 변수 score에 값을 저장
+                label2.Text = $"Count : {score}";
+            }
+        }
+
+        public MapView()
+        {
+            InitializeComponent();
+            // data 이벤트 구독, 실시간 데이터 수신용
+            Map_Data.OnFlightDataUpdated += Map_Data_OnFlightDataUpdated;
+
+            // OSM 타일 서버 차단 방지용 UserAgent 설정 (반드시 타일 다운로드 요청 전에 설정되어야 함)
+            GMapProvider.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GMap.NET/1.0";
+
+            /// <summary> 지도 디자인 (패시브) </summary>
+            //입체 산악 릴리프 / 음영 특화 맵 고르기
+            // this.gMapControl1.MapProvider = GMap.NET.MapProviders.GoogleTerrainMapProvider.Instance;
+            this.gMapControl1.MapProvider = GMap.NET.MapProviders.OpenStreetMapProvider.Instance;
+
+            this.gMapControl1.Position = center;
+            this.gMapControl1.MaxZoom = 24;
+            this.gMapControl1.Zoom = 7;
+
+
+            // 마커 오버레이 초기화 및 추가
+            markerOverlay = new GMapOverlay("flights");
+            this.gMapControl1.Overlays.Add(markerOverlay);
+
+
+
+
+
+
+            /// <summary> 지도 기능 (액티브) </summary>
+            // 마우스 통한 줌/아웃 시, 커서 이동 이벤트 차단
+            this.gMapControl1.MouseWheelZoomType = MouseWheelZoomType.MousePositionWithoutCenter;
+            SetZoomMode(false);
+            this.gMapControl1.DragButton = MouseButtons.Left;
+
+            string cachePath = System.IO.Path.Combine(Application.StartupPath, "..", "..", "..", "Properties", "MapCache");
+
+            // 로컬 캐시가 이미 존재한다면 인터넷 다운로드 없이 캐시 타일을 먼저 사용하도록 설정
+            GMap.NET.GMaps.Instance.Mode = GMap.NET.AccessMode.ServerAndCache;
+            if (!System.IO.Directory.Exists(cachePath))
+            {
+                System.IO.Directory.CreateDirectory(cachePath);
+            }
+            // 프로젝트 폴더 하위의 Properties\MapCache를 가리키도록 설정
+            this.gMapControl1.CacheLocation = cachePath;
+
+
+            // 키보드 입력에 따라 중앙 시점 이동 
+            this.KeyPreview = true;
+            this.KeyDown += Map_View_KeyDown;
+
+
+        }
+
+
+
+
+
+
+        public MapView(int index) : this()
+        {
+            this.form_Index = index;
+
+            // 버튼 테두리 설정 
+            button1.FlatAppearance.BorderSize = 3;
+            button2.FlatAppearance.BorderSize = 3;
+            button3.FlatAppearance.BorderSize = 3;
+            button4.FlatAppearance.BorderSize = 3;
+
+
+        }
+
+
+
+
+
+
+
+
+
+
+        /// <summary>
+        /// Map_Data 폼에서 실시간으로 업데이트되는 비행기 데이터를 받아와서 마커를 갱신하는 이벤트 핸들러
+        /// </summary>
+        /// <param name="flight_Dict"></param>
+        private void Map_Data_OnFlightDataUpdated(Dictionary<string, DTO_flight> flight_Dict)
+        {
+
+            if (this.InvokeRequired)
+            {
+                this.Invoke(new Action(() => Map_Data_OnFlightDataUpdated(flight_Dict)));
+                return;
+            }
+
+            // 참조 주소 보관
+            this.flight_Dict = flight_Dict;
+
+            // 실시간 수신된 데이터를 바탕으로 전역 공간 인덱스 R-Tree를 재빌드합니다.
+            rtreeRoot = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
+            foreach (var flight in flight_Dict.Values)
+            {
+                rtreeRoot.Insert(flight);
+            }
+
+            // 새로운 위치 데이터 수신 즉시 실시간 충돌 검사 수행
+            Bumffercar();
+
+            markerOverlay.Markers.Clear();
+
+            foreach (var flight in flight_Dict.Values)
+            {
+                //  이미 파괴된 블랙리스트 비행기는 API로 새로 들어와도 그리거나 딕셔너리에 넣지 않고 패스!
+                if (destroyedFlights.Contains(flight.icao24)) continue;
+
+                PointLatLng point = new PointLatLng(flight.Latitude, flight.Longitude);
+
+                // OpenSky API의 침로(TrueTrack) 각도를 회전 각도로 전달하여 사용자 지정 회전 마커 생성
+                GMapMarker marker = new GMapMarkerRotated(point, others, (float)flight.TrueTrack);
+
+                // 충돌 감지 식별용 태그
+                marker.Tag = flight.icao24;
+
+                marker.ToolTipText = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack}°";
+                marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
+
+                markerOverlay.Markers.Add(marker);
+            }
+
+            gMapControl1.Refresh();
+        }
+
+
+
+
+
+        // 3개 형태로 데이터 받아와서 성능비교.
+
+        // 객체 할당 Didctionary 자료구조로,
+        //private double ()
+        // 객체 할당 list 자료구조로,
+
+        // 객체할당 MySQL DB로, 
+
+
+
+        // 마커 생성하는 기법()
+        // 기존 픽처박스 1개의 이미지 주소 참조해서 마커 생성하는 방법 
+        // 정중앙 마커 위치 기반으로 시점이 이동돼는 기법 
+        // 방향키 기반으로 정중앙 마커가 이동하는 기능
+
+        //private double Move(double latitude, double longitude)
+        //{
+
+        //}
+
+
+        private void Move(ref double latitude, ref double longitude)
+        {
+
+        }
+
+
+
+        /// <summary>
+        /// 시스템 명령키를 사전에 가로채서 방향키 입력이 버튼 포커스 전환에 씹히지 않도록 강제 매핑합니다.
+        /// </summary>
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            Keys key = keyData & Keys.KeyCode;
+            if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right)
+            {
+                // 방향키 입력 시 KeyDown 핸들러를 수동으로 바로 실행시킵니다.
+                Map_View_KeyDown(this, new KeyEventArgs(keyData));
+                return true; // OS 단의 포커스 전환 기능을 무력화
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        /// <summary>
+        /// 구조체이므로, 값 타입이라 1초에 수십 번 객체 생성 파괴돼지 않으므로, 클래스와 사용법이 다름 
+        /// </summary>
+        private void Map_View_KeyDown(object sender, KeyEventArgs e)
+        {
+            // 줌 레벨에 따라 쾌적하게 미끄러지듯 스크롤되도록 동적 밸런싱 스텝 공식 적용
+            // (step_size가 3이나 10처럼 크면 한 번에 330km를 순간이동하므로 지도가 로딩되지 않아 멈춘 것처럼 보입니다.)
+            double step_size = 0.03 / Math.Pow(2, gMapControl1.Zoom - 7);
+            bool positionChanged = false;
+
+            switch (e.KeyCode)
+            {
+                case Keys.Right:
+                    gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat, gMapControl1.Position.Lng + step_size);
+                    button4.Focus();
+                    mainAngle = 90f; // 동쪽 회전
+
+
+                    positionChanged = true;
+                    break;
+
+                case Keys.Left:
+                    gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat, gMapControl1.Position.Lng - step_size);
+                    button3.Focus();
+                    mainAngle = 270f; // 서쪽 회전
+                    positionChanged = true;
+                    break;
+
+                case Keys.Up:
+                    gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat + step_size, gMapControl1.Position.Lng);
+                    button1.Focus();
+                    mainAngle = 0f; // 북쪽 회전
+                    positionChanged = true;
+                    break;
+
+                case Keys.Down:
+                    gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat - step_size, gMapControl1.Position.Lng);
+                    button2.Focus();
+                    mainAngle = 180f; // 남쪽 회전
+                    positionChanged = true;
+                    break;
+
+
+            }
+
+            if (positionChanged)
+            {
+                e.Handled = true;
+                gMapControl1.Refresh();
+            }
+
+            // 기체에 라운드 값 주고, 이동 시 즉각 경량 충돌 검사 수행
+            Bumffercar();
+        }
+
+        private void gMapControl1_Load(object sender, EventArgs e)
+        {
+
+        }
+
+        private void MapView_Load(object sender, EventArgs e)
+        {
+            dataForm = new Map_Data();
+
+            // 전투기 배경 누끼따기 (흰색 배경 제거), 
+            // 흰색 배경을 투명처리 해주는 함수이므로, 누끼 따주는 작업 필수임. 그레이색이여도 아마 안됌
+            others.MakeTransparent(Color.White);
+            main.MakeTransparent(Color.White);
+
+            // 비트맵 매인 객체 창 크기 기준 가로 50%, 세로 50%의 정확한 정중앙이라는 중심축 배치
+            gMapControl1.Paint += (s, pe) =>
+            {
+                float flight_x = gMapControl1.Width / 2f;
+                float flight_y = gMapControl1.Height / 2f;
+
+                // 1. 0.3도 거리를 현재 줌 레벨에 맞는 화면 픽셀 범위로 계산 (시각화 목적)
+                PointLatLng mainPos = gMapControl1.Position;
+                PointLatLng offsetPos = new PointLatLng(mainPos.Lat, mainPos.Lng + 0.3);
+                GPoint p1 = gMapControl1.FromLatLngToLocal(mainPos);
+                GPoint p2 = gMapControl1.FromLatLngToLocal(offsetPos);
+                float pixelRange = (float)Math.Abs(p2.X - p1.X);
+
+                pe.Graphics.TranslateTransform(flight_x, flight_y); // 중심축
+
+                // 2. 0.3 범위 반경 원통형 그리기 (보라색 입체 원통 모델 시각화)
+                int opacity = 60; // 투명도
+                Color purple = Color.FromArgb(opacity, 147, 51, 234); // 보라색
+                Color deepPurple = Color.FromArgb(opacity + 40, 107, 33, 168); // 짙은 보라 테두리
+
+                // 원통의 높이(두께)
+                float cylinderHeight = 15f;
+
+                // 아래쪽 원 (밑면)
+                using (SolidBrush bottomBrush = new SolidBrush(purple))
+                using (Pen borderPen = new Pen(deepPurple, 1.5f))
+                {
+                    // 밑면 채우기
+                    pe.Graphics.FillEllipse(bottomBrush, -pixelRange, -pixelRange + cylinderHeight, pixelRange * 2, pixelRange * 2);
+                    pe.Graphics.DrawEllipse(borderPen, -pixelRange, -pixelRange + cylinderHeight, pixelRange * 2, pixelRange * 2);
+
+                    // 원통의 옆면 입체감 시각화 (좌우측 끝 수직선 연결)
+                    pe.Graphics.DrawLine(borderPen, -pixelRange, 0f, -pixelRange, cylinderHeight);
+                    pe.Graphics.DrawLine(borderPen, pixelRange, 0f, pixelRange, cylinderHeight);
+
+                    // 윗면 채우기 및 테두리 (조금 더 밝게 표현)
+                    using (SolidBrush topBrush = new SolidBrush(Color.FromArgb(opacity + 20, 168, 85, 247)))
+                    {
+                        pe.Graphics.FillEllipse(topBrush, -pixelRange, -pixelRange, pixelRange * 2, pixelRange * 2);
+                        pe.Graphics.DrawEllipse(borderPen, -pixelRange, -pixelRange, pixelRange * 2, pixelRange * 2);
+                    }
+                }
+
+                pe.Graphics.RotateTransform(mainAngle);  // e.ketcode 키보드 입력값에 따라 방향 회전
+                pe.Graphics.DrawImage(main, -main.Width / 2f, -main.Height / 2f); // 이미지의 중심을 (cx, cy)에 맞춤
+                pe.Graphics.ResetTransform();   // 지도가 삐뚤어지기 전으로 회복
+            };
+        }
+
+        /// <summary>
+        /// 위도/경도 오차 범위 0.3도 내에 들어오는 항공기 를 식별하여 맵과 딕셔너리에서 영구 제거
+        /// </summary>
+        private void Bumffercar()
+        {
+            double mainLat = gMapControl1.Position.Lat;
+            double mainLng = gMapControl1.Position.Lng;
+            double range = 0.3;
+
+            List<string> toRemoveKeys = new List<string>();
+
+            // 1. 충돌 영역 사각형 설정
+            RTreeRect searchRect = new RTreeRect(mainLat - range, mainLat + range, mainLng - range, mainLng + range);
+
+            // 2. 이미 구축되어 있는 전역 R-Tree에서 영역 내 후보군 고속 필터링 (주소 참조)
+            List<DTO_flight> candidateFlights = new List<DTO_flight>();
+            rtreeRoot.Query(searchRect, candidateFlights);
+
+            foreach (var flight in candidateFlights)
+            {
+                if (Math.Abs(flight.Latitude - mainLat) < range && Math.Abs(flight.Longitude - mainLng) < range)
+                {
+                    toRemoveKeys.Add(flight.icao24);
+                }
+            }
+
+            // 2. 충돌한 기체가 없으면 즉시 종료 (얼리 리턴으로 연산 낭비 차단)
+            if (toRemoveKeys.Count == 0) return;
+
+            // 3. 일치하는 기체 제거, 블랙리스트 등록 및 점수 누적
+            foreach (var key in toRemoveKeys)
+            {
+                flight_Dict.Remove(key);
+                destroyedFlights.Add(key); // icao24 고유 키를 블랙리스트에 등록하여 영구 제외
+            }
+            Score += toRemoveKeys.Count; //  프로퍼티 호출 score 누적 
+
+            // 4. 마커 동기화 및 화면 갱신
+            markerOverlay.Markers.Clear();
+            foreach (var flight in flight_Dict.Values)
+            {
+                PointLatLng point = new PointLatLng(flight.Latitude, flight.Longitude);
+                GMapMarker marker = new GMapMarkerRotated(point, others, (float)flight.TrueTrack);
+                marker.Tag = flight.icao24;
+                marker.ToolTipText = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack}°";
+                marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
+                markerOverlay.Markers.Add(marker);
+            }
+            gMapControl1.Refresh();
+        }
+
+
+
+
+
+        private void gMapControl2_Load(object sender, EventArgs e)
+        {
+
+        }
+
+        private void gMapControl2_MouseDoubleClick(object sender, MouseEventArgs e)
+        {
+            //    // 더블클릭 시, 우선 10% 줌 인, 수치를 모르겠으므로 임시 설정.
+            //    gMapControl1.Zoom = gMapControl1.Zoom * 10 / 100;
+            //}
+
+            //     @ 마우스 롤 아웃 시 휠 인식마다 10% 증가 
+            //     @ 드래그 시, 파랑색 생기는 윈도 API
+        }
+    }
+
+    /// <summary>
+    /// 실제 비행 침로 각도(Angle)를 반영하여 회전 드로잉을 수행하는 커스텀 GMap 마커 클래스입니다.
+    /// </summary>
+    public class GMapMarkerRotated : GMapMarker
+    {
+        private Bitmap bitmap;
+        public float Angle { get; set; }
+
+        public GMapMarkerRotated(PointLatLng pos, Bitmap others, float angle) : base(pos)
+        {
+            this.bitmap = others;
+            this.Angle = angle;
+
+            // 마커 사이즈 지정
+            Size = new Size(others.Width, others.Height);
+            Offset = new Point(-Size.Width / 2, -Size.Height / 2);
+        }
+
+        public override void OnRender(Graphics g)
+        {
+            // 1. 도화지 축을 마커의 화면 픽셀 좌표 중심으로 이동
+            g.TranslateTransform(LocalPosition.X + Size.Width / 2f, LocalPosition.Y + Size.Height / 2f);
+
+            // 2. 비행 방향 침로 각도만큼 회전
+            g.RotateTransform(Angle);
+
+            // 3. 축 원점에 맞게 이미지 출력
+            g.DrawImage(bitmap, -Size.Width / 2f, -Size.Height / 2f);
+
+            // 4. 도화지 원점 매트릭스 리셋
+            g.ResetTransform();
+        }
+    }
+
+
+    /// <summary>
+    /// R-Tree에서 사용할 경량 2차원 사각형 구조체
+    /// </summary>
+    public struct RTreeRect
+    {
+        public double MinLat;
+        public double MaxLat;
+        public double MinLng;
+        public double MaxLng;
+
+        public RTreeRect(double minLat, double maxLat, double minLng, double maxLng)
+        {
+            MinLat = minLat;
+            MaxLat = maxLat;
+            MinLng = minLng;
+            MaxLng = maxLng;
+        }
+
+        // 특정 좌표가 사각형 영역 내에 있는지 검사
+        public bool Contains(double lat, double lng)
+        {
+            return lat >= MinLat && lat <= MaxLat && lng >= MinLng && lng <= MaxLng;
+        }
+
+        // 다른 사각형 영역과 교차(겹침)하는지 검사
+        public bool Intersects(RTreeRect other)
+        {
+            return !(MinLat > other.MaxLat || MaxLat < other.MinLat ||
+                     MinLng > other.MaxLng || MaxLng < other.MinLng);
+        }
+    }
+
+    /// <summary>
+    /// 간이 공간 인덱싱을 위한 R-Tree 노드 클래스
+    /// </summary>
+    public class RTreeNode
+    {
+        public RTreeRect Boundary { get; private set; }
+        public List<DTO_flight> Flights { get; } = new List<DTO_flight>();
+        public List<RTreeNode> Children { get; } = new List<RTreeNode>();
+        public bool IsLeaf => Children.Count == 0;
+
+        public RTreeNode(RTreeRect boundary)
+        {
+            Boundary = boundary;
+        }
+
+        // 노드에 비행기 데이터 삽입 및 자식 분할 관리
+        public void Insert(DTO_flight flight, int maxCapacity = 4)
+        {
+            if (!Boundary.Contains(flight.Latitude, flight.Longitude)) return;
+
+            if (IsLeaf)
+            {
+                Flights.Add(flight);
+                if (Flights.Count > maxCapacity)
+                {
+                    SplitNode();
+                }
+            }
+            else
+            {
+                foreach (var child in Children)
+                {
+                    if (child.Boundary.Contains(flight.Latitude, flight.Longitude))
+                    {
+                        child.Insert(flight, maxCapacity);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 노드 4분할 (쿼드분할 기반의 R-Tree 노드 빌드)
+        private void SplitNode()
+        {
+            double midLat = (Boundary.MinLat + Boundary.MaxLat) / 2.0;
+            double midLng = (Boundary.MinLng + Boundary.MaxLng) / 2.0;
+
+            Children.Add(new RTreeNode(new RTreeRect(midLat, Boundary.MaxLat, Boundary.MinLng, midLng))); // NW
+            Children.Add(new RTreeNode(new RTreeRect(midLat, Boundary.MaxLat, midLng, Boundary.MaxLng))); // NE
+            Children.Add(new RTreeNode(new RTreeRect(Boundary.MinLat, midLat, Boundary.MinLng, midLng))); // SW
+            Children.Add(new RTreeNode(new RTreeRect(Boundary.MinLat, midLat, midLng, Boundary.MaxLng))); // SE
+
+            foreach (var flight in Flights)
+            {
+                foreach (var child in Children)
+                {
+                    if (child.Boundary.Contains(flight.Latitude, flight.Longitude))
+                    {
+                        child.Insert(flight);
+                        break;
+                    }
+                }
+            }
+            Flights.Clear();
+        }
+
+        // 범위 내의 비행기 리스트 검색 및 수집
+        public void Query(RTreeRect searchArea, List<DTO_flight> results)
+        {
+            if (!Boundary.Intersects(searchArea)) return;
+
+            if (IsLeaf)
+            {
+                foreach (var flight in Flights)
+                {
+                    if (searchArea.Contains(flight.Latitude, flight.Longitude))
+                    {
+                        results.Add(flight);
+                    }
+                }
+            }
+            else
+            {
+                foreach (var child in Children)
+                {
+                    child.Query(searchArea, results);
+                }
+            }
+        }
+    }
+
+}

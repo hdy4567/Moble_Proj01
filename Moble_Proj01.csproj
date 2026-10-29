@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>false</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NoWarn>$(NoWarn);NETSDK1138</NoWarn>
+  </PropertyGroup>
+
+  <!-- 자가 치유 시스템: 빌드 전 좀비 프로세스 자동 정화 타깃 -->
+  <Target Name="AutoKillLingeringProcesses" BeforeTargets="BeforeBuild">
+    <Exec Command="powershell -Command &quot;Get-Process Moble_Proj01 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0&quot;" ContinueOnError="true" />
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="OpenSky" Version="1.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 레거시 WinForms 코드는 백업 보존용이므로 컴파일에서 제외 -->
+    <Compile Remove="Legacy_WinForms\**" />
+    <EmbeddedResource Remove="Legacy_WinForms\**" />
+    <None Include="Legacy_WinForms\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="assets\**\*" />
+    <Resource Include="Resources\**\*" />
+    <Content Include="assets\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>
