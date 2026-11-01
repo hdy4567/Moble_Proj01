@@ -1,4 +1,4 @@
-﻿
+
 namespace Moble_Proj01.Form
 {
     partial class MapView
@@ -29,7 +29,7 @@ namespace Moble_Proj01.Form
         /// </summary>
         private void InitializeComponent()
         {
-            gMapControl1 = new GMap.NET.WindowsForms.GMapControl();
+            gMapControl1 = new KuzmoMapControl();
             button1 = new Button();
             button2 = new Button();
             button3 = new Button();
@@ -132,7 +132,7 @@ namespace Moble_Proj01.Form
 
         #endregion
 
-        private GMap.NET.WindowsForms.GMapControl gMapControl1;
+        private KuzmoMapControl gMapControl1;
         private Button button1;
         private Button button2;
         private Button button3;

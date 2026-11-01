@@ -123,7 +123,7 @@ namespace Moble_Proj01.Data
 
 
                                     // 튜플 객체 생성으로, 성능은 if 대비 약간 구려져도, 
-                    // 두 개의 상태 데이터 맥락을 하나로 묶어주고, 스위치 문법에 인자로 넣어줄 수 있게 됌.
+                                    // 두 개의 상태 데이터 맥락을 하나로 묶어주고, 스위치 문법에 인자로 넣어줄 수 있게 됌.
                                     // if ( xy_state == (JsonValueKind.Number, JsonValueKind.Number))
                                     //if (state[6].ValueKind == JsonValueKind.Number && state[5].ValueKind == JsonValueKind.Number)
                                     //if (xy_state.Item1 == JsonValueKind.Number && xy_state.Item2 == JsonValueKind.Number)

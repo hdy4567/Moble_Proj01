@@ -45,13 +45,13 @@ namespace Moble_Proj01.Form
             this.gMapControl1.MouseWheelZoomEnabled = enable;
         }
 
-        
+
         private PointLatLng center = new PointLatLng(37.5665, 126.9780); // 플레이 위치
 
         private int form_Index = 2; // 폼 인덱스
 
         // 방향 데이터 저장 전역변수
-        private float mainAngle = 0f;
+        private float mainTrack = 0f;
         private int score = 0;
 
 
@@ -60,10 +60,12 @@ namespace Moble_Proj01.Form
 
         private int Score // 프로퍼티
         {
-            get => Score;
-            set { 
-                Score = value; 
-                label2.Text = $"Count : {Score}"; }
+            get => score;
+            set
+            {
+                score = value;
+                label2.Text = $"Count : {Score}";
+            }
         }
 
         public MapView()
@@ -80,9 +82,19 @@ namespace Moble_Proj01.Form
             // this.gMapControl1.MapProvider = GMap.NET.MapProviders.GoogleTerrainMapProvider.Instance;
             this.gMapControl1.MapProvider = GMap.NET.MapProviders.OpenStreetMapProvider.Instance;
 
+            // 다크모드 설정
+            this.gMapControl1.NegativeMode = true;
+
             this.gMapControl1.Position = center;
             this.gMapControl1.MaxZoom = 24;
             this.gMapControl1.Zoom = 7;
+
+            // 요구사항 
+            // .leaflet-tile-pane {
+            //   /* 🌗 [NIGHT-MODE-CORE] Only invert the map tiles, leaving markers in high-contrast neon */
+            //   filter: var(--kzm-map-master-filter) !important;
+            //   transition: filter 0.6s ease-in-out;
+            // }
 
 
             // 마커 오버레이 초기화 및 추가
@@ -198,6 +210,11 @@ namespace Moble_Proj01.Form
 
 
 
+        // .leaflet-tile-pane {
+        //   /* 🌗 [NIGHT-MODE-CORE] Only invert the map tiles, leaving markers in high-contrast neon */
+        //   filter: var(--kzm-map-master-filter) !important;
+        //   transition: filter 0.6s ease-in-out;
+        // }
 
 
         // 3개 형태로 데이터 받아와서 성능비교.
@@ -258,7 +275,7 @@ namespace Moble_Proj01.Form
                 case Keys.Right:
                     gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat, gMapControl1.Position.Lng + step_size);
                     button4.Focus();
-                    mainAngle = 90f; // 동쪽 회전
+                    mainTrack = 90f; // 동쪽 회전
 
 
                     positionChanged = true;
@@ -267,21 +284,21 @@ namespace Moble_Proj01.Form
                 case Keys.Left:
                     gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat, gMapControl1.Position.Lng - step_size);
                     button3.Focus();
-                    mainAngle = 270f; // 서쪽 회전
+                    mainTrack = 270f; // 서쪽 회전
                     positionChanged = true;
                     break;
 
                 case Keys.Up:
                     gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat + step_size, gMapControl1.Position.Lng);
                     button1.Focus();
-                    mainAngle = 0f; // 북쪽 회전
+                    mainTrack = 0f; // 북쪽 회전
                     positionChanged = true;
                     break;
 
                 case Keys.Down:
                     gMapControl1.Position = new PointLatLng(gMapControl1.Position.Lat - step_size, gMapControl1.Position.Lng);
                     button2.Focus();
-                    mainAngle = 180f; // 남쪽 회전
+                    mainTrack = 180f; // 남쪽 회전
                     positionChanged = true;
                     break;
 
@@ -355,7 +372,7 @@ namespace Moble_Proj01.Form
                     }
                 }
 
-                pe.Graphics.RotateTransform(mainAngle);  // e.ketcode 키보드 입력값에 따라 방향 회전
+                pe.Graphics.RotateTransform(mainTrack);  // e.ketcode 키보드 입력값에 따라 방향 회전
                 pe.Graphics.DrawImage(main, -main.Width / 2f, -main.Height / 2f); // 이미지의 중심을 (cx, cy)에 맞춤
                 pe.Graphics.ResetTransform();   // 지도가 삐뚤어지기 전으로 회복
             };
@@ -590,4 +607,46 @@ namespace Moble_Proj01.Form
         }
     }
 
+    // -------------------------------------------------------------
+    // 커스텀 GMapControl (Kuzmo CSS 필터 100% GDI+ 구현체) 상속받기.
+    // -------------------------------------------------------------
+    public class KuzmoMapControl : GMapControl
+    {
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (this.Width <= 0 || this.Height <= 0)
+            {
+                base.OnPaint(e);
+                return;
+            }
+
+            // 1. 메모리 비트맵에 원본 지도 및 마커를 먼저 렌더링
+            using (Bitmap bmp = new Bitmap(this.Width, this.Height))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    PaintEventArgs memArgs = new PaintEventArgs(g, e.ClipRectangle);
+                    base.OnPaint(memArgs);
+                }
+
+                // 2. GDI+ ColorMatrix를 사용해 Kuzmo의 CSS 필터(색상반전+딥블루)를 100% 모방
+                System.Drawing.Imaging.ColorMatrix cm = new System.Drawing.Imaging.ColorMatrix(new float[][]
+                {
+                    new float[] { -1.435f,  1.065f,  1.065f,  0f, 0f }, // 🛣️ RoadFactor (2.50), R 도로 붉은색 인자 
+                    new float[] {  2.074f, -0.413f,  2.074f,  0f, 0f }, // ⛰️ MountainFactor (1.45), G 산 채도 조절 
+                    new float[] {  0.360f,  0.360f, -2.140f,  0f, 0f }, // 🌊 SeaFactor (2.50), B 바다 파란색 인자 
+                    new float[] {  0f,      0f,      0f,      1f, 0f }, // Alpha (불투명도 유지)
+                    new float[] {  0.02f,   0.04f,   0.06f,   0f, 1f }  // 앰비언트 다크 오프셋
+                });
+
+                using (System.Drawing.Imaging.ImageAttributes ia = new System.Drawing.Imaging.ImageAttributes())
+                {
+                    ia.SetColorMatrix(cm);
+
+                    // 3. 필터가 적용된 지도를 최종 화면 장치(e.Graphics)에 출력
+                    e.Graphics.DrawImage(bmp, new Rectangle(0, 0, this.Width, this.Height), 0, 0, this.Width, this.Height, GraphicsUnit.Pixel, ia);
+                }
+            }
+        }
+    }
 }
