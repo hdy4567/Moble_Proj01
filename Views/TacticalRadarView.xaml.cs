@@ -33,6 +33,7 @@ namespace Moble_Proj01.Views
 
             _avoidanceEngine = new AvoidanceEngine();
             _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine);
+            RadarDisplay.ExplosionScreenRequested += (x, y) => EffectsOverlay.TriggerExplosionAtScreen(x, y);
 
             // 자가 회복 이벤트 실시간 구독
             SelfHealingManager.Instance.OnHealingReported += (s, report) =>
@@ -296,6 +297,12 @@ namespace Moble_Proj01.Views
             RadarDisplay.ShowRangeRings = (ToggleRings.IsChecked == true);
             RadarDisplay.ShowFlightTags = (ToggleTags.IsChecked == true);
             RadarDisplay.ShowShieldPulse = (ToggleShield.IsChecked == true);
+            if (EffectsOverlay != null)
+            {
+                EffectsOverlay.ShowRadarSweep = RadarDisplay.ShowRadarSweep;
+                EffectsOverlay.ShowRangeRings = RadarDisplay.ShowRangeRings;
+                EffectsOverlay.ShowShieldPulse = RadarDisplay.ShowShieldPulse;
+            }
             Focus();
         }
 

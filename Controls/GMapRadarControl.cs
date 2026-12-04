@@ -29,6 +29,8 @@ namespace Moble_Proj01.Controls
         private double _playerAngle = 0.0;
         private Dictionary<string, FlightDto> _currentFlights = new();
 
+        public event Action<double, double>? ExplosionScreenRequested;
+
         public double CenterLat
         {
             get => _centerLat;
@@ -226,7 +228,8 @@ namespace Moble_Proj01.Controls
 
         public void TriggerExplosion(double lat, double lng)
         {
-            // Keep compatibility with TacticalRadarView collision hook
+            var pt = FromLatLngToLocal(new PointLatLng(lat, lng));
+            ExplosionScreenRequested?.Invoke(pt.X, pt.Y);
         }
     }
 }

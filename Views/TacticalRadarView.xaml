@@ -80,6 +80,8 @@
     <Grid>
         <!-- 1. GMap.NET 기반 지도 & 전투기 마커 (원본 OpenStreetMap + main/others.png 복원) -->
         <controls:GMapRadarControl x:Name="RadarDisplay" Focusable="False"/>
+        <!-- 1-b. 레이더 스위프 / 거리 링 / 실드 / 충돌 폭발 이펙트 오버레이 -->
+        <controls:RadarEffectsOverlay x:Name="EffectsOverlay"/>
 
         <!-- 2. 상단 HUD 대시보드 오버레이 -->
         <Border VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="20,15,20,0"
