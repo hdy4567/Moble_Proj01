@@ -7,8 +7,7 @@ onnxscript>=0.1.0
 onnxruntime>=1.18.0
 numpy>=1.26.0
 
-# Chatbot & RAG
-google-genai>=1.0.0
+# Slow Loop Gemma State Machine, RAG & FastAPI
 pydantic>=2.9.0
 fastapi>=0.115.0
 uvicorn>=0.32.0

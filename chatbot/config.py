@@ -1,4 +1,4 @@
-"""Explicit configuration and Path-anchored locations for the ATC Chatbot."""
+"""Explicit configuration and Path-anchored locations for the Slow Loop Gemma Chatbot."""
 
 import os
 from pathlib import Path
@@ -8,13 +8,14 @@ REPO_ROOT = CHATBOT_DIR.parent
 DATA_DIR = CHATBOT_DIR / "data"
 MANUALS_DB_PATH = DATA_DIR / "manuals.db"
 
-# Explicit fixed model IDs (no startup list_models() scanning)
-CHAT_MODEL_ID: str = "gemini-2.5-flash"
-EMBEDDING_MODEL_ID: str = "gemini-embedding-001"
+# Local Ollama serving & explicit fixed model IDs (no startup model scanning)
+OLLAMA_BASE_URL: str = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+CHAT_MODEL_ID: str = "gemma3:4b"
+EMBEDDING_MODEL_ID: str = "nomic-embed-text"
 EMBEDDING_DIM: int = 768
 
-# Timeouts & safety limits
-LLM_TIMEOUT_SEC: float = 10.0
+# Timeouts & state machine limits
+LLM_TIMEOUT_SEC: float = 15.0
 EMBED_TIMEOUT_SEC: float = 5.0
 BRIDGE_TIMEOUT_SEC: float = 2.0
 MAX_TOOL_ITERATIONS: int = 3

@@ -1,9 +1,21 @@
-"""Pydantic schemas for structured LLM output, API requests, and error responses."""
+"""Pydantic schemas for Gemma state machine, structured output, and error responses."""
 
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+from enum import Enum
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
+
+
+class AgentState(str, Enum):
+    """Deterministic state machine states for Slow Loop ATC Chatbot."""
+
+    INIT = "INIT"
+    RAG_RETRIEVE = "RAG_RETRIEVE"
+    TOOL_SELECT = "TOOL_SELECT"
+    TOOL_EXECUTE = "TOOL_EXECUTE"
+    RESPOND = "RESPOND"
+    FAIL_SAFE = "FAIL_SAFE"
 
 
 class ChatRequest(BaseModel):
@@ -20,8 +32,27 @@ class ReferencedManualChunk(BaseModel):
     similarity: float = Field(..., ge=0.0, le=1.0)
 
 
+class ToolSelectionPlan(BaseModel):
+    """Structured decision emitted by Gemma in TOOL_SELECT state."""
+
+    action: Literal["call_tool", "respond"] = Field(
+        ..., description="Whether to invoke a whitelisted tool or proceed directly to final response."
+    )
+    tool_name: Optional[
+        Literal[
+            "get_nearby_aircraft",
+            "get_flight_heading_and_eta",
+            "get_cpa_risk_alerts",
+            "set_avoidance_params",
+        ]
+    ] = Field(default=None, description="Whitelisted tool name when action == 'call_tool'.")
+    tool_args: Dict[str, Any] = Field(
+        default_factory=dict, description="JSON arguments for the selected tool."
+    )
+
+
 class ControllerResponse(BaseModel):
-    """Strict structured output enforced via Gemini response_schema (no regex parsing)."""
+    """Strict structured output enforced via JSON Schema (no regex parsing)."""
 
     summary: str = Field(..., description="Concise ATC operational answer in Korean or English.")
     risk_level: Literal["NORMAL", "ADVISORY", "WARNING", "CRITICAL"] = Field(
@@ -35,6 +66,9 @@ class ControllerResponse(BaseModel):
     )
     manual_references: List[str] = Field(
         default_factory=list, description="Titles of manual chunks that passed similarity threshold."
+    )
+    state_trace: List[str] = Field(
+        default_factory=list, description="Observed state machine transitions for this request."
     )
     applied_safety_km: Optional[float] = Field(
         default=None, description="Updated safety_km if set_avoidance_params was called."
@@ -50,3 +84,4 @@ class ErrorResponse(BaseModel):
     error_code: str
     message: str
     guidance: str
+    state_trace: List[str] = Field(default_factory=list)
