@@ -78,8 +78,8 @@
     </UserControl.Resources>
 
     <Grid>
-        <!-- 1. 핵심 하드웨어 가속 레이더 캔버스 (전체 화면 배경 채움) -->
-        <controls:RadarCanvas x:Name="RadarDisplay" Focusable="False"/>
+        <!-- 1. GMap.NET 기반 지도 & 전투기 마커 (원본 OpenStreetMap + main/others.png 복원) -->
+        <controls:GMapRadarControl x:Name="RadarDisplay" Focusable="False"/>
 
         <!-- 2. 상단 HUD 대시보드 오버레이 -->
         <Border VerticalAlignment="Top" HorizontalAlignment="Stretch" Margin="20,15,20,0"
