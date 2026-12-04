@@ -5,24 +5,24 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              mc:Ignorable="d" 
              d:DesignHeight="700" d:DesignWidth="1000"
-             Background="#0B111E">
+             Background="#FFFFFF">
     <UserControl.Resources>
         <Style x:Key="SortieButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="#2563EB"/>
+            <Setter Property="Background" Value="#0284C7"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="FontWeight" Value="ExtraBold"/>
-            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontSize" Value="15"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="border" Background="{TemplateBinding Background}" 
-                                CornerRadius="8" Padding="30,14">
+                                CornerRadius="8" Padding="28,12">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#3B82F6"/>
+                                <Setter TargetName="border" Property="Background" Value="#0369A1"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -31,9 +31,9 @@
         </Style>
 
         <Style x:Key="BackButtonStyle" TargetType="Button">
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#94A3B8"/>
-            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="Foreground" Value="#334155"/>
+            <Setter Property="BorderBrush" Value="#CBD5E1"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -47,8 +47,7 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="border" Property="Background" Value="#1E293B"/>
-                                <Setter Property="Foreground" Value="#F8FAFC"/>
+                                <Setter TargetName="border" Property="Background" Value="#F1F5F9"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -67,101 +66,72 @@
 
             <!-- 헤더 -->
             <StackPanel Grid.Row="0" Margin="0,0,0,25">
-                <TextBlock Text="[ STATUS // READY FOR TAKEOFF ]" 
-                           Foreground="#38BDF8" FontWeight="Bold" FontSize="13" Margin="0,0,0,6"/>
-                <TextBlock Text="Pre-Flight System Check &amp; Controls" 
-                           Foreground="#F8FAFC" FontWeight="ExtraBold" FontSize="30" Margin="0,0,0,10"/>
-                <TextBlock Text="출격 전 기체 사양 점검 및 전술 레이더 조작법 가이드" 
-                           Foreground="#94A3B8" FontSize="15"/>
+                <TextBlock Text="II. Preview" Foreground="#0284C7" FontWeight="Bold" FontSize="14" Margin="0,0,0,6"/>
+                <TextBlock Text="조작법 안내 및 지도 미리보기" Foreground="#0F172A" FontWeight="ExtraBold" FontSize="28" Margin="0,0,0,8"/>
+                <TextBlock Text="출격 전 조작 키 및 GMap.NET 레이더 화면 구성을 확인합니다." Foreground="#475569" FontSize="14"/>
             </StackPanel>
 
-            <!-- 그리드 카드 섹션 -->
+            <!-- 좌/우 그리드 -->
             <Grid Grid.Row="1" Margin="0,0,0,30">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- 좌측: 조작 안내 -->
-                <Border Grid.Column="0" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="12" Padding="24" Margin="0,0,12,0">
+                <Border Grid.Column="0" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="12" Padding="24" Margin="0,0,12,0">
                     <StackPanel>
-                        <TextBlock Text="FLIGHT FLIGHT CONTROLS" Foreground="#10B981" FontWeight="Bold" FontSize="14" Margin="0,0,0,15"/>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="15" Margin="0,0,0,12">
+                        <TextBlock Text="FLIGHT CONTROLS" Foreground="#059669" FontWeight="Bold" FontSize="14" Margin="0,0,0,15"/>
+                        <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="[ ↑ ] / [ W ]" FontWeight="Bold" Foreground="#38BDF8" Width="90"/>
-                                <TextBlock Grid.Column="1" Text="북쪽(0°) 기수 전환 및 전진 비행" Foreground="#E2E8F0"/>
+                                <TextBlock Grid.Column="0" Text="[ ↑ ] / [ W ]" FontWeight="Bold" Foreground="#0284C7" Width="90"/>
+                                <TextBlock Grid.Column="1" Text="북쪽(0°) 기수 전환 및 전진 비행" Foreground="#1E293B"/>
                             </Grid>
                         </Border>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="15" Margin="0,0,0,12">
+                        <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="[ ↓ ] / [ S ]" FontWeight="Bold" Foreground="#38BDF8" Width="90"/>
-                                <TextBlock Grid.Column="1" Text="남쪽(180°) 기수 전환 및 후진 비행" Foreground="#E2E8F0"/>
+                                <TextBlock Grid.Column="0" Text="[ ↓ ] / [ S ]" FontWeight="Bold" Foreground="#0284C7" Width="90"/>
+                                <TextBlock Grid.Column="1" Text="남쪽(180°) 기수 전환 및 후진 비행" Foreground="#1E293B"/>
                             </Grid>
                         </Border>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="15" Margin="0,0,0,12">
+                        <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="[ ← ] / [ A ]" FontWeight="Bold" Foreground="#38BDF8" Width="90"/>
-                                <TextBlock Grid.Column="1" Text="서쪽(270°) 좌회전 및 선회 기동" Foreground="#E2E8F0"/>
+                                <TextBlock Grid.Column="0" Text="[ ← ] / [ A ]" FontWeight="Bold" Foreground="#0284C7" Width="90"/>
+                                <TextBlock Grid.Column="1" Text="서쪽(270°) 좌회전 및 선회 기동" Foreground="#1E293B"/>
                             </Grid>
                         </Border>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="15">
+                        <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="14">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="[ → ] / [ D ]" FontWeight="Bold" Foreground="#38BDF8" Width="90"/>
-                                <TextBlock Grid.Column="1" Text="동쪽(90°) 우회전 및 선회 기동" Foreground="#E2E8F0"/>
+                                <TextBlock Grid.Column="0" Text="[ → ] / [ D ]" FontWeight="Bold" Foreground="#0284C7" Width="90"/>
+                                <TextBlock Grid.Column="1" Text="동쪽(90°) 우회전 및 선회 기동" Foreground="#1E293B"/>
                             </Grid>
                         </Border>
                     </StackPanel>
                 </Border>
 
-                <!-- 우측: 전투 사양 -->
-                <Border Grid.Column="1" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="12" Padding="24" Margin="12,0,0,0">
+                <Border Grid.Column="1" Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="12" Padding="24" Margin="12,0,0,0">
                     <StackPanel>
-                        <TextBlock Text="TACTICAL SPECIFICATIONS" Foreground="#F59E0B" FontWeight="Bold" FontSize="14" Margin="0,0,0,15"/>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="14" Margin="0,0,0,10">
-                            <StackPanel>
-                                <TextBlock Text="기체 요격 반경 (Collision Field)" FontWeight="Bold" Foreground="#CBD5E1"/>
-                                <TextBlock Text="0.300 Deg (약 33.3 km 전술 에너지 장벽)" Foreground="#38BDF8" FontSize="13" Margin="0,3,0,0"/>
-                            </StackPanel>
+                        <TextBlock Text="MAPVIEW PREVIEW" Foreground="#0284C7" FontWeight="Bold" FontSize="14" Margin="0,0,0,15"/>
+                        <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,0,0,12">
+                            <Image Source="/assets/master/스크린샷 2026-08-11 001953.png" Height="175" Stretch="Uniform"/>
                         </Border>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="14" Margin="0,0,0,10">
-                            <StackPanel>
-                                <TextBlock Text="초기 출격 좌표 (Starting Point)" FontWeight="Bold" Foreground="#CBD5E1"/>
-                                <TextBlock Text="LAT 37.5665° N / LNG 126.9780° E (Seoul Center)" Foreground="#10B981" FontSize="13" Margin="0,3,0,0"/>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Background="#131F33" CornerRadius="8" Padding="14" Margin="0,0,0,10">
-                            <StackPanel>
-                                <TextBlock Text="레이더 스위퍼 주기 (Sweep Rate)" FontWeight="Bold" Foreground="#CBD5E1"/>
-                                <TextBlock Text="360° Continuous Active Sweep (GMap + Effects Overlay)" Foreground="#EC4899" FontSize="13" Margin="0,3,0,0"/>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- 원본 Preview 스크린샷 복원 -->
-                        <Border Background="#131F33" CornerRadius="8" Padding="8">
-                            <Image Source="/assets/master/스크린샷 2026-08-11 001953.png" Height="130" Stretch="Uniform"/>
+                        <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="12">
+                            <TextBlock Text="• GMap.NET OpenStreetMap 타일 + main.png / others.png&#x0a;• R-Tree 충돌 판정 + 폭발 파티클 &amp; AUTO(1)/MANUAL(0) 모드" Foreground="#334155" FontSize="13" LineHeight="20"/>
                         </Border>
                     </StackPanel>
                 </Border>
@@ -170,13 +140,12 @@
             <!-- 하단 버튼 -->
             <Grid Grid.Row="2">
                 <Button HorizontalAlignment="Left" Style="{StaticResource BackButtonStyle}" Click="BtnBack_Click">
-                    <TextBlock Text="◀ 이전 브리핑 (Back)"/>
+                    <TextBlock Text="◀ I. README"/>
                 </Button>
                 <Button HorizontalAlignment="Right" Style="{StaticResource SortieButtonStyle}" Click="BtnStartRadar_Click">
-                    <TextBlock Text="🚀 LAUNCH RADAR SORTIE (출격하기)"/>
+                    <TextBlock Text="III. MapView 실행 ▶"/>
                 </Button>
             </Grid>
         </Grid>
     </ScrollViewer>
 </UserControl>
-
