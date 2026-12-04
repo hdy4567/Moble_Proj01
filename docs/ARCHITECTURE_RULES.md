@@ -51,10 +51,10 @@
 
 ---
 
-## 5. 미결정 스택 가설정 (확정 필요)
-| 항목 | 가설정 (권장) | 대안 |
+## 5. 확정 스택 (Locked Stack)
+| 항목 | 확정 스택 | 비고 |
 | :--- | :--- | :--- |
-| **RL 알고리즘** | `PPO` (`stable-baselines3`, `MlpPolicy [64, 64]`) | `SAC` / `TD3` (연속 제어 고도화 시) |
-| **로컬 Gemma 서빙** | `Ollama` (`gemma3:4b`, JSON Schema 출력) | `llama.cpp` / `vLLM` |
-| **임베딩 모델** | `nomic-embed-text` (Ollama 로컬) | `gemini-embedding-001` (클라우드) |
-| **HTTP 진입점** | C# `HttpListener` 유지 + Python `FastAPI` | C# 단일 서버 + Python IPC 워커 |
+| **RL 알고리즘** | `PPO` (`stable-baselines3`, `MlpPolicy [64, 64]`) | `avoidance_policy.onnx` 추출 및 C# `OnnxRuntime` `<5ms` 검증 완료 |
+| **로컬 Gemma 서빙** | `Ollama` (`gemma3:4b`, JSON Schema 출력) | `httpx.AsyncClient` 비동기 호출 (`127.0.0.1:11434`) |
+| **임베딩 모델** | `nomic-embed-text` (Ollama 로컬) | `SQLite + sqlite-vec` 사전 임베딩 저장 |
+| **HTTP 진입점** | Python `FastAPI` (`/chat`) + C# `HttpListener` (`/telemetry`, `/params`) | Slow Loop와 Fast Loop 완전 분리 |
