@@ -367,3 +367,16 @@ FodyWeavers.xsd
 [Mm]ap[Cc]ache/
 **/MapCache/
 Properties/MapCache/
+
+# Python, Secrets & Databases
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+.jules_state.md
