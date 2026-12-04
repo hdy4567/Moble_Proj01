@@ -14,6 +14,8 @@ namespace Moble_Proj01.Views
     public partial class TacticalRadarView : UserControl
     {
         private readonly OpenSkyService _openSkyService;
+        private readonly AvoidanceEngine _avoidanceEngine;
+        private readonly TelemetryBridgeServer _telemetryBridge;
         private readonly HashSet<string> _destroyedFlightIds = new HashSet<string>();
         private Dictionary<string, FlightDto> _allFlights = new Dictionary<string, FlightDto>();
         private RTreeNode _spatialTree = new RTreeNode(new GeoRect(-90, 90, -180, 180));
@@ -28,6 +30,10 @@ namespace Moble_Proj01.Views
             _openSkyService = new OpenSkyService();
             _openSkyService.OnFlightsUpdated += OpenSkyService_OnFlightsUpdated;
             _openSkyService.OnStatusUpdated += OpenSkyService_OnStatusUpdated;
+
+            _avoidanceEngine = new AvoidanceEngine();
+            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine);
+            RadarDisplay.ExplosionScreenRequested += (x, y) => EffectsOverlay.TriggerExplosionAtScreen(x, y);
 
             // 자가 회복 이벤트 실시간 구독
             SelfHealingManager.Instance.OnHealingReported += (s, report) =>
@@ -46,11 +52,14 @@ namespace Moble_Proj01.Views
                 Focus();
                 UpdateTelemetryUI();
                 _openSkyService.Start();
+                _avoidanceEngine.Start();
+                _telemetryBridge.Start();
             };
 
             Unloaded += (s, e) =>
             {
                 _openSkyService.Stop();
+                _avoidanceEngine.Stop();
             };
 
             PreviewKeyDown += OnPreviewKeyDown;
@@ -84,6 +93,7 @@ namespace Moble_Proj01.Views
 
                 _allFlights = activeDict;
                 _spatialTree = tree;
+                _avoidanceEngine.UpdateWorldState(RadarDisplay.CenterLat, RadarDisplay.CenterLng, RadarDisplay.PlayerAngle, 220.0, _spatialTree);
                 RadarDisplay.CurrentFlights = _allFlights;
                 TxtContactCount.Text = _allFlights.Count.ToString();
 
@@ -280,10 +290,30 @@ namespace Moble_Proj01.Views
 
         private void ToggleFilter_Changed(object sender, RoutedEventArgs e)
         {
+            if (RadarDisplay == null || ToggleSweep == null || ToggleRings == null || ToggleTags == null || ToggleShield == null)
+                return;
+
             RadarDisplay.ShowRadarSweep = (ToggleSweep.IsChecked == true);
             RadarDisplay.ShowRangeRings = (ToggleRings.IsChecked == true);
             RadarDisplay.ShowFlightTags = (ToggleTags.IsChecked == true);
             RadarDisplay.ShowShieldPulse = (ToggleShield.IsChecked == true);
+            if (EffectsOverlay != null)
+            {
+                EffectsOverlay.ShowRadarSweep = RadarDisplay.ShowRadarSweep;
+                EffectsOverlay.ShowRangeRings = RadarDisplay.ShowRangeRings;
+                EffectsOverlay.ShowShieldPulse = RadarDisplay.ShowShieldPulse;
+            }
+            Focus();
+        }
+
+        private void ToggleAutoMode_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_avoidanceEngine == null || ToggleAutoMode == null)
+                return;
+
+            bool isAuto = ToggleAutoMode.IsChecked == true;
+            ToggleAutoMode.Content = isAuto ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
+            _avoidanceEngine.TryUpdateParams(null, isAuto ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
             Focus();
         }
     }

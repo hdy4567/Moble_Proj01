@@ -16,6 +16,8 @@
   </Target>
 
   <ItemGroup>
+    <PackageReference Include="GMap.NET.WinPresentation" Version="2.1.7" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.19.2" />
     <PackageReference Include="OpenSky" Version="1.1.0" />
   </ItemGroup>
 
