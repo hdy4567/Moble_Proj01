@@ -298,5 +298,16 @@ namespace Moble_Proj01.Views
             RadarDisplay.ShowShieldPulse = (ToggleShield.IsChecked == true);
             Focus();
         }
+
+        private void ToggleAutoMode_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_avoidanceEngine == null || ToggleAutoMode == null)
+                return;
+
+            bool isAuto = ToggleAutoMode.IsChecked == true;
+            ToggleAutoMode.Content = isAuto ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
+            _avoidanceEngine.TryUpdateParams(null, isAuto ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
+            Focus();
+        }
     }
 }

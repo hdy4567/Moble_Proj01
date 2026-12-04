@@ -26,7 +26,8 @@ MIN_SIMILARITY_THRESHOLD: float = 0.45
 # Parameter guardrails
 MIN_SAFETY_KM: float = 1.0
 MAX_SAFETY_KM: float = 50.0
-ALLOWED_MODES = frozenset({"auto", "rule_only", "rl_assisted"})
+ALLOWED_MODES = frozenset({"auto", "manual", "rule_only", "rl_assisted"})
 
-# Bridge URL (C# Fast Loop telemetry)
+# Dedicated local ports (avoid common 8000 collisions)
+CHATBOT_PORT: int = int(os.environ.get("CHATBOT_PORT", "18081"))
 RADAR_BRIDGE_URL: str = os.environ.get("RADAR_BRIDGE_URL", "http://127.0.0.1:18080")

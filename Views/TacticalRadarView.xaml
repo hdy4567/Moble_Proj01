@@ -172,12 +172,17 @@
                 Background="#D90F172A" BorderBrush="#263852" BorderThickness="1" CornerRadius="10" Padding="14">
             <StackPanel HorizontalAlignment="Center">
                 <!-- 상단 필터 토글 -->
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,12">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,8">
                     <ToggleButton x:Name="ToggleSweep" Style="{StaticResource HudToggleButtonStyle}" Content="SWEEP" IsChecked="True" Margin="0,0,5,0" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
                     <ToggleButton x:Name="ToggleRings" Style="{StaticResource HudToggleButtonStyle}" Content="RINGS" IsChecked="True" Margin="0,0,5,0" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
                     <ToggleButton x:Name="ToggleTags" Style="{StaticResource HudToggleButtonStyle}" Content="TAGS" IsChecked="True" Margin="0,0,5,0" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
                     <ToggleButton x:Name="ToggleShield" Style="{StaticResource HudToggleButtonStyle}" Content="SHIELD" IsChecked="True" Checked="ToggleFilter_Changed" Unchecked="ToggleFilter_Changed"/>
                 </StackPanel>
+
+                <!-- AUTO(1) / MANUAL(0) 모드 토글 버튼 -->
+                <ToggleButton x:Name="ToggleAutoMode" Style="{StaticResource HudToggleButtonStyle}"
+                              Content="MODE: AUTO (1)" IsChecked="True" Margin="0,0,0,10"
+                              Checked="ToggleAutoMode_Changed" Unchecked="ToggleAutoMode_Changed"/>
 
                 <!-- D-Pad 방향키 버튼 그리드 -->
                 <Grid Width="150" Height="150">

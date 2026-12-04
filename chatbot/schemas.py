@@ -73,7 +73,7 @@ class ControllerResponse(BaseModel):
     applied_safety_km: Optional[float] = Field(
         default=None, description="Updated safety_km if set_avoidance_params was called."
     )
-    applied_mode: Optional[Literal["auto", "rule_only", "rl_assisted"]] = Field(
+    applied_mode: Optional[Literal["auto", "manual", "rule_only", "rl_assisted"]] = Field(
         default=None, description="Updated avoidance mode if set_avoidance_params was called."
     )
 

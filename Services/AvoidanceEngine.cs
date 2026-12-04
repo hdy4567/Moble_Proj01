@@ -15,6 +15,7 @@ namespace Moble_Proj01.Services
     public enum AvoidanceMode
     {
         Auto,
+        Manual,
         RuleOnly,
         RlAssisted
     }
@@ -261,9 +262,10 @@ namespace Moble_Proj01.Services
                     InferenceMs: 0.0,
                     ActiveSource: "HARD_INTERLOCK");
             }
-            else if (mode == AvoidanceMode.RuleOnly || _session == null || _inputName == null)
+            else if (mode == AvoidanceMode.Manual || mode == AvoidanceMode.RuleOnly || _session == null || _inputName == null)
             {
-                cmd = new AvoidanceCommand(0.0, 0.0, false, _session == null, 0.0, "RULE_NOMINAL");
+                string src = mode == AvoidanceMode.Manual ? "MANUAL" : "RULE_NOMINAL";
+                cmd = new AvoidanceCommand(0.0, 0.0, false, _session == null, 0.0, src);
             }
             else
             {
