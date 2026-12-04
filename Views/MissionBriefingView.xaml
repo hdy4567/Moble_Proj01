@@ -70,14 +70,14 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <!-- 1. 헤더 섹션 -->
+            <!-- 1. 헤더 & Portfolio 섹션 (master 디자인 복원) -->
             <StackPanel Grid.Row="0" Margin="0,0,0,25">
-                <TextBlock Text="[ TOP SECRET // MISSION BRIEFING ]" 
+                <TextBlock Text="[ PORTFOLIO // MISSION BRIEFING ]" 
                            Foreground="#10B981" FontWeight="Bold" FontSize="13" Margin="0,0,0,6"/>
                 <TextBlock Text="Moble_Proj01 : Tactical Air Radar" 
                            Foreground="#F8FAFC" FontWeight="ExtraBold" FontSize="32" Margin="0,0,0,10"/>
-                <TextBlock Text="실시간 OpenSky 항공기 추적 레이더 및 공역 요격 전술 시뮬레이션 시스템" 
-                           Foreground="#94A3B8" FontSize="15" TextWrapping="Wrap"/>
+                <TextBlock Text="○ 개발기간 : 08.03 ~ 08.09   |   ○ 담당자 : 함동윤   |   ○ 주요기술 : WPF, GMap.NET, OpenSky API, ONNX RL, Gemma RAG" 
+                           Foreground="#94A3B8" FontSize="14" TextWrapping="Wrap"/>
             </StackPanel>
 
             <!-- 2. 프로젝트 링크 카드 섹션 -->
@@ -87,38 +87,32 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="PROJECT ARCHIVES &amp; SPECIFICATIONS" Foreground="#38BDF8" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,14"/>
+                    <TextBlock Grid.Row="0" Text="🚀 바로가기 (PROJECT ARCHIVES &amp; PORTFOLIO)" Foreground="#38BDF8" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,14"/>
                     <UniformGrid Grid.Row="1" Columns="3">
-                        <!-- GitHub 카드 -->
+                        <!-- GitHub 카드 (원본 썸네일 복원) -->
                         <Button Style="{StaticResource CyberCardButtonStyle}" Margin="0,0,10,0" Click="BtnGithub_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="🌐" FontSize="16" Margin="0,0,8,0"/>
-                                <StackPanel>
-                                    <TextBlock Text="GitHub Repository" FontWeight="Bold" Foreground="#F8FAFC"/>
-                                    <TextBlock Text="hdy4567/Moble_Proj01" FontSize="11" Foreground="#64748B"/>
-                                </StackPanel>
+                            <StackPanel>
+                                <Image Source="/assets/master/깃허브썸네일.png" Height="90" Stretch="UniformToFill" Margin="0,0,0,8"/>
+                                <TextBlock Text="GitHub Repository" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center"/>
+                                <TextBlock Text="hdy4567/Moble_Proj01" FontSize="11" Foreground="#64748B" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
 
-                        <!-- Notion 카드 -->
+                        <!-- Notion 카드 (원본 썸네일 복원) -->
                         <Button Style="{StaticResource CyberCardButtonStyle}" Margin="5,0,5,0" Click="BtnNotion_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="📋" FontSize="16" Margin="0,0,8,0"/>
-                                <StackPanel>
-                                    <TextBlock Text="Notion Document" FontWeight="Bold" Foreground="#F8FAFC"/>
-                                    <TextBlock Text="Layer-1 System Spec" FontSize="11" Foreground="#64748B"/>
-                                </StackPanel>
+                            <StackPanel>
+                                <Image Source="/assets/master/노션썸네일.png" Height="90" Stretch="UniformToFill" Margin="0,0,0,8"/>
+                                <TextBlock Text="Notion Document" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center"/>
+                                <TextBlock Text="Layer-1 System Spec" FontSize="11" Foreground="#64748B" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
 
-                        <!-- Figma 카드 -->
+                        <!-- Figma 카드 (원본 썸네일 복원) -->
                         <Button Style="{StaticResource CyberCardButtonStyle}" Margin="10,0,0,0" Click="BtnFigma_Click">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="🎨" FontSize="16" Margin="0,0,8,0"/>
-                                <StackPanel>
-                                    <TextBlock Text="Figma Board" FontWeight="Bold" Foreground="#F8FAFC"/>
-                                    <TextBlock Text="UI/UX Architecture" FontSize="11" Foreground="#64748B"/>
-                                </StackPanel>
+                            <StackPanel>
+                                <Image Source="/assets/master/피그마썸네일.png" Height="90" Stretch="UniformToFill" Margin="0,0,0,8"/>
+                                <TextBlock Text="Figma Board" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center"/>
+                                <TextBlock Text="UI/UX Architecture" FontSize="11" Foreground="#64748B" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                     </UniformGrid>
@@ -155,7 +149,15 @@
                         </Border>
                     </Grid>
 
-                    <!-- 단축키 안내 -->
+                    <!-- 단축키 안내 + 원본 Architecture/API 이미지 -->
+                    <UniformGrid Columns="2" Margin="0,0,0,15">
+                        <Border Background="#131F33" CornerRadius="8" Padding="10" Margin="0,0,8,0">
+                            <Image Source="/assets/master/Architecture.png" Height="150" Stretch="Uniform"/>
+                        </Border>
+                        <Border Background="#131F33" CornerRadius="8" Padding="10" Margin="8,0,0,0">
+                            <Image Source="/assets/master/Api썸네.png" Height="150" Stretch="Uniform"/>
+                        </Border>
+                    </UniformGrid>
                     <Border Background="#1E293B" CornerRadius="8" Padding="12,10">
                         <TextBlock Text="💡 조작 가이드: 키보드 방향키 [↑][↓][←][→] 또는 [W][A][S][D]로 플레이어 기체를 조작할 수 있습니다." 
                                    Foreground="#94A3B8" FontSize="13"/>
