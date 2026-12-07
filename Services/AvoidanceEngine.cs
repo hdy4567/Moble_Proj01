@@ -46,7 +46,9 @@ namespace Moble_Proj01.Services
         AvoidanceCommand LastCommand,
         IReadOnlyList<DTO_flight> NearbyAircraft,
         IReadOnlyList<CpaAlertInfo> CpaAlerts,
-        DateTime TimestampUtc);
+        DateTime TimestampUtc,
+        double? TargetLat = null,
+        double? TargetLng = null);
 
     /// <summary>
     /// 100ms Fast Loop collision avoidance engine for WinForms.
@@ -80,6 +82,8 @@ namespace Moble_Proj01.Services
         private double _ownHeadingDeg = 0.0;
         private double _ownSpeedMps = 220.0;
         private double _safetyKm = 5.0;
+        private double? _targetLat;
+        private double? _targetLng;
         private AvoidanceMode _mode = AvoidanceMode.Auto;
         private RTreeNode _spatialTree = new(new RTreeRect(-90, 90, -180, 180));
         private TelemetrySnapshot _latestSnapshot;
@@ -148,7 +152,13 @@ namespace Moble_Proj01.Services
             }
         }
 
-        public bool TryUpdateParams(double? safetyKm, AvoidanceMode? mode, out string message)
+        public bool TryUpdateParams(
+            double? safetyKm,
+            AvoidanceMode? mode,
+            out string message,
+            double? targetLat = null,
+            double? targetLng = null,
+            bool clearTarget = false)
         {
             lock (_lock)
             {
@@ -157,9 +167,22 @@ namespace Moble_Proj01.Services
                     message = $"safety_km must be between {MinSafetyKm} and {MaxSafetyKm}.";
                     return false;
                 }
+                if (clearTarget)
+                {
+                    _targetLat = null;
+                    _targetLng = null;
+                }
+                else if (targetLat.HasValue && targetLng.HasValue)
+                {
+                    _targetLat = Math.Clamp(targetLat.Value, -89.9, 89.9);
+                    _targetLng = Math.Clamp(targetLng.Value, -180.0, 180.0);
+                }
                 if (safetyKm.HasValue) _safetyKm = safetyKm.Value;
                 if (mode.HasValue) _mode = mode.Value;
-                message = $"Updated safety_km={_safetyKm:F1}, mode={_mode}";
+                string tgt = _targetLat.HasValue && _targetLng.HasValue
+                    ? $", target=({_targetLat.Value:F4}, {_targetLng.Value:F4})"
+                    : ", target=none";
+                message = $"Updated safety_km={_safetyKm:F1}, mode={_mode}{tgt}";
                 return true;
             }
         }
@@ -175,6 +198,7 @@ namespace Moble_Proj01.Services
         public AvoidanceCommand StepOnce()
         {
             double ownLat, ownLng, ownHdg, ownSpd, safetyKm;
+            double? targetLat, targetLng;
             AvoidanceMode mode;
             RTreeNode tree;
 
@@ -185,6 +209,8 @@ namespace Moble_Proj01.Services
                 ownHdg = _ownHeadingDeg;
                 ownSpd = _ownSpeedMps;
                 safetyKm = _safetyKm;
+                targetLat = _targetLat;
+                targetLng = _targetLng;
                 mode = _mode;
                 tree = _spatialTree;
             }
@@ -250,6 +276,16 @@ namespace Moble_Proj01.Services
                 }
             }
 
+            double? goalBearingDeg = null;
+            double goalDistKm = double.MaxValue;
+            if (targetLat.HasValue && targetLng.HasValue)
+            {
+                double gdyKm = (targetLat.Value - ownLat) * 111.0;
+                double gdxKm = (targetLng.Value - ownLng) * 111.0 * cosLat;
+                goalDistKm = Math.Sqrt(gdxKm * gdxKm + gdyKm * gdyKm);
+                goalBearingDeg = (Math.Atan2(gdxKm, gdyKm) * 180.0 / Math.PI + 360.0) % 360.0;
+            }
+
             AvoidanceCommand cmd;
             if (interlockTriggered)
             {
@@ -266,9 +302,13 @@ namespace Moble_Proj01.Services
                 string src = mode == AvoidanceMode.Manual ? "MANUAL" : "RULE_NOMINAL";
                 cmd = new AvoidanceCommand(0.0, 0.0, false, _session == null, 0.0, src);
             }
+            else if (goalBearingDeg.HasValue && goalDistKm < 2.0)
+            {
+                cmd = new AvoidanceCommand(0.0, 0.0, false, false, 0.0, "GOAL_REACHED");
+            }
             else
             {
-                cmd = RunOnnxWithFallback(nearby, ownHdg, ownSpd, ovxKmS * 1000.0, ovyKmS * 1000.0);
+                cmd = RunOnnxWithFallback(nearby, ownHdg, ownSpd, ovxKmS * 1000.0, ovyKmS * 1000.0, goalBearingDeg);
             }
 
             lock (_lock)
@@ -277,7 +317,9 @@ namespace Moble_Proj01.Services
                     ownLat, ownLng, ownHdg, ownSpd, safetyKm, mode, cmd,
                     nearby.Take(KNearest).Select(x => x.Flight).ToList(),
                     cpaAlerts,
-                    DateTime.UtcNow);
+                    DateTime.UtcNow,
+                    targetLat,
+                    targetLng);
             }
             return cmd;
         }
@@ -287,8 +329,15 @@ namespace Moble_Proj01.Services
             double ownHdg,
             double ownSpd,
             double ovxMps,
-            double ovyMps)
+            double ovyMps,
+            double? goalBearingDeg)
         {
+            // 목표 방위각만큼 좌표계를 회전시켜 기존 "북쪽(0°) 목표" 학습 모델이 임의의 목표 방향으로 피하면서 비행하도록 변환
+            double frameAngleDeg = goalBearingDeg ?? 0.0;
+            double frameRad = frameAngleDeg * Math.PI / 180.0;
+            double cosF = Math.Cos(frameRad);
+            double sinF = Math.Sin(frameRad);
+
             var obs = new float[ObsDim];
             int count = Math.Min(KNearest, nearby.Count);
             for (int i = 0; i < count; i++)
@@ -297,16 +346,24 @@ namespace Moble_Proj01.Services
                 double irad = item.Flight.TrueTrack * Math.PI / 180.0;
                 double dvxMps = item.Flight.Velocity * Math.Sin(irad) - ovxMps;
                 double dvyMps = item.Flight.Velocity * Math.Cos(irad) - ovyMps;
+
+                // 시계방향 frameAngleDeg 회전의 역변환 (-frameAngleDeg 회전)
+                double rotDx = item.DxKm * cosF - item.DyKm * sinF;
+                double rotDy = item.DxKm * sinF + item.DyKm * cosF;
+                double rotDvx = dvxMps * cosF - dvyMps * sinF;
+                double rotDvy = dvxMps * sinF + dvyMps * cosF;
+
                 int b = i * FeaturesPerAircraft;
-                obs[b + 0] = (float)Math.Clamp(item.DxKm / MaxRangeKm, -1.0, 1.0);
-                obs[b + 1] = (float)Math.Clamp(item.DyKm / MaxRangeKm, -1.0, 1.0);
-                obs[b + 2] = (float)Math.Clamp(dvxMps / MaxRelSpeedMps, -1.0, 1.0);
-                obs[b + 3] = (float)Math.Clamp(dvyMps / MaxRelSpeedMps, -1.0, 1.0);
+                obs[b + 0] = (float)Math.Clamp(rotDx / MaxRangeKm, -1.0, 1.0);
+                obs[b + 1] = (float)Math.Clamp(rotDy / MaxRangeKm, -1.0, 1.0);
+                obs[b + 2] = (float)Math.Clamp(rotDvx / MaxRelSpeedMps, -1.0, 1.0);
+                obs[b + 3] = (float)Math.Clamp(rotDvy / MaxRelSpeedMps, -1.0, 1.0);
                 obs[b + 4] = (float)Math.Clamp(item.DistKm / MaxRangeKm, 0.0, 1.0);
             }
 
             int ownBase = KNearest * FeaturesPerAircraft;
-            double rad = ownHdg * Math.PI / 180.0;
+            double relOwnHdgDeg = ownHdg - frameAngleDeg;
+            double rad = relOwnHdgDeg * Math.PI / 180.0;
             obs[ownBase + 0] = (float)Math.Clamp(ownSpd / MaxOwnSpeedMps, 0.0, 1.0);
             obs[ownBase + 1] = (float)Math.Sin(rad);
             obs[ownBase + 2] = (float)Math.Cos(rad);
@@ -321,8 +378,14 @@ namespace Moble_Proj01.Services
                 sw.Stop();
 
                 double dh = Math.Clamp(output[0] * MaxDeltaHeadingDeg, -MaxDeltaHeadingDeg, MaxDeltaHeadingDeg);
+                if (goalBearingDeg.HasValue)
+                {
+                    double headingErr = ((goalBearingDeg.Value - ownHdg + 540.0) % 360.0) - 180.0;
+                    double guidancePull = Math.Clamp(headingErr * 0.35, -10.0, 10.0);
+                    dh = Math.Clamp(dh + guidancePull, -MaxDeltaHeadingDeg, MaxDeltaHeadingDeg);
+                }
                 double ds = Math.Clamp(output[1] * MaxDeltaSpeedMps, -MaxDeltaSpeedMps, MaxDeltaSpeedMps);
-                return new AvoidanceCommand(dh, ds, false, false, sw.Elapsed.TotalMilliseconds, "ONNX_RL");
+                return new AvoidanceCommand(dh, ds, false, false, sw.Elapsed.TotalMilliseconds, goalBearingDeg.HasValue ? "ONNX_RL+GOAL" : "ONNX_RL");
             }
             catch
             {

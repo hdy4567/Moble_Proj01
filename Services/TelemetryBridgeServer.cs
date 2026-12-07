@@ -116,6 +116,11 @@ namespace Moble_Proj01.Services
                         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
                         double? safetyKm = doc.RootElement.TryGetProperty("safety_km", out var sProp) && sProp.ValueKind == JsonValueKind.Number
                             ? sProp.GetDouble() : null;
+                        double? targetLat = doc.RootElement.TryGetProperty("target_lat", out var tLatProp) && tLatProp.ValueKind == JsonValueKind.Number
+                            ? tLatProp.GetDouble() : null;
+                        double? targetLng = doc.RootElement.TryGetProperty("target_lng", out var tLngProp) && tLngProp.ValueKind == JsonValueKind.Number
+                            ? tLngProp.GetDouble() : null;
+                        bool clearTarget = doc.RootElement.TryGetProperty("clear_target", out var cProp) && cProp.ValueKind == JsonValueKind.True;
                         AvoidanceMode? mode = null;
                         if (doc.RootElement.TryGetProperty("mode", out var mProp) && mProp.ValueKind == JsonValueKind.String)
                         {
@@ -128,7 +133,7 @@ namespace Moble_Proj01.Services
                             }
                         }
 
-                        bool ok = _engine.TryUpdateParams(safetyKm, mode, out string msg);
+                        bool ok = _engine.TryUpdateParams(safetyKm, mode, out string msg, targetLat, targetLng, clearTarget);
                         await WriteHttpJsonAsync(stream, ok ? 200 : 400, ok ? "OK" : "Bad Request", new { ok, message = msg }).ConfigureAwait(false);
                         return;
                     }

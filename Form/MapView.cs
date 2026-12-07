@@ -79,6 +79,9 @@ namespace Moble_Proj01.Form
         private Label lblHudCoords = null!;
         private Label lblHudKinematics = null!;
         private Label lblHudCommand = null!;
+        private Label lblHudTarget = null!;
+        private double? _targetLat;
+        private double? _targetLng;
         private Panel pnlChatbot = null!;
         private TextBox txtChatLog = null!;
         private TextBox txtChatInput = null!;
@@ -401,10 +404,32 @@ namespace Moble_Proj01.Form
             main.MakeTransparent(Color.White);
 
             // 비트맵 매인 객체 창 크기 기준 가로 50%, 세로 50%의 정확한 정중앙이라는 중심축 배치
+            gMapControl1.MouseClick += (s, me) =>
+            {
+                if ((ModifierKeys & Keys.Shift) == Keys.Shift && me.Button == MouseButtons.Left)
+                {
+                    var targetPt = gMapControl1.FromLocalToLatLng(me.X, me.Y);
+                    SetTargetCoordinates(targetPt.Lat, targetPt.Lng);
+                }
+            };
+
             gMapControl1.Paint += (s, pe) =>
             {
                 float flight_x = gMapControl1.Width / 2f;
                 float flight_y = gMapControl1.Height / 2f;
+
+                if (_targetLat.HasValue && _targetLng.HasValue)
+                {
+                    GPoint tgtLocal = gMapControl1.FromLatLngToLocal(new PointLatLng(_targetLat.Value, _targetLng.Value));
+                    using var routePen = new Pen(Color.FromArgb(200, 16, 185, 129), 2f)
+                    {
+                        DashStyle = System.Drawing.Drawing2D.DashStyle.Dash
+                    };
+                    using var tgtBrush = new SolidBrush(Color.FromArgb(220, 16, 185, 129));
+                    pe.Graphics.DrawLine(routePen, flight_x, flight_y, tgtLocal.X, tgtLocal.Y);
+                    pe.Graphics.FillEllipse(tgtBrush, tgtLocal.X - 6, tgtLocal.Y - 6, 12, 12);
+                    pe.Graphics.DrawEllipse(Pens.White, tgtLocal.X - 9, tgtLocal.Y - 9, 18, 18);
+                }
 
                 // 1. 0.3도 거리를 현재 줌 레벨에 맞는 화면 픽셀 범위로 계산 (시각화 목적)
                 PointLatLng mainPos = gMapControl1.Position;
@@ -561,8 +586,8 @@ namespace Moble_Proj01.Form
 
             pnlTelemetryHud = new Panel
             {
-                Size = new Size(275, 92),
-                Location = new Point(14, this.ClientSize.Height - 106),
+                Size = new Size(295, 112),
+                Location = new Point(14, this.ClientSize.Height - 126),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
                 BackColor = Color.FromArgb(220, 15, 23, 42)
             };
@@ -598,8 +623,17 @@ namespace Moble_Proj01.Form
             {
                 Text = "RL CMD: ΔHDG +0.0° | ΔSPD +0.0",
                 Location = new Point(10, 68),
-                Size = new Size(255, 18),
+                Size = new Size(275, 18),
                 ForeColor = Color.FromArgb(203, 213, 225),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+            lblHudTarget = new Label
+            {
+                Text = "TARGET: NONE (Shift+Click / Chat)",
+                Location = new Point(10, 88),
+                Size = new Size(275, 18),
+                ForeColor = Color.FromArgb(167, 243, 208),
                 Font = new Font("Consolas", 8.5F),
                 BackColor = Color.Transparent
             };
@@ -608,6 +642,7 @@ namespace Moble_Proj01.Form
             pnlTelemetryHud.Controls.Add(lblHudCoords);
             pnlTelemetryHud.Controls.Add(lblHudKinematics);
             pnlTelemetryHud.Controls.Add(lblHudCommand);
+            pnlTelemetryHud.Controls.Add(lblHudTarget);
 
             pnlChatbot = new Panel
             {
@@ -692,6 +727,12 @@ namespace Moble_Proj01.Form
                     return;
 
                 _lastCommand = cmd;
+                if (cmd.ActiveSource == "GOAL_REACHED")
+                {
+                    UpdateTelemetryHud();
+                    return;
+                }
+
                 double newHeading = ((mainTrack + cmd.DeltaHeadingDeg) % 360.0 + 360.0) % 360.0;
                 double newSpeed = Math.Clamp(_ownSpeedMps + cmd.DeltaSpeedMps, AvoidanceEngine.MinOwnSpeedMps, AvoidanceEngine.MaxOwnSpeedMps);
                 double rad = newHeading * Math.PI / 180.0;
@@ -733,11 +774,44 @@ namespace Moble_Proj01.Form
                 lblHudSource.ForeColor = _lastCommand.ActiveSource switch
                 {
                     "HARD_INTERLOCK" => Color.FromArgb(248, 113, 113),
+                    "GOAL_REACHED" => Color.FromArgb(52, 211, 153),
+                    "ONNX_RL+GOAL" => Color.FromArgb(56, 189, 248),
                     "ONNX_RL" => Color.FromArgb(56, 189, 248),
                     _ => Color.FromArgb(52, 211, 153)
                 };
                 lblHudCommand.Text = $"RL CMD: ΔHDG {_lastCommand.DeltaHeadingDeg:+0.0;-0.0;+0.0}° | ΔSPD {_lastCommand.DeltaSpeedMps:+0.0;-0.0;+0.0}";
             }
+
+            if (_targetLat.HasValue && _targetLng.HasValue)
+            {
+                double cosLat = Math.Max(0.1, Math.Cos(gMapControl1.Position.Lat * Math.PI / 180.0));
+                double dy = (_targetLat.Value - gMapControl1.Position.Lat) * 111.0;
+                double dx = (_targetLng.Value - gMapControl1.Position.Lng) * 111.0 * cosLat;
+                double distKm = Math.Sqrt(dx * dx + dy * dy);
+                lblHudTarget.Text = $"TARGET: {_targetLat.Value:F2}, {_targetLng.Value:F2} ({distKm:F1} km)";
+            }
+            else
+            {
+                lblHudTarget.Text = "TARGET: NONE (Shift+Click / Chat)";
+            }
+        }
+
+        private void SetTargetCoordinates(double lat, double lng)
+        {
+            _targetLat = lat;
+            _targetLng = lng;
+            _avoidanceEngine.TryUpdateParams(null, null, out _, targetLat: lat, targetLng: lng);
+            UpdateTelemetryHud();
+            gMapControl1.Refresh();
+        }
+
+        private void ClearTargetCoordinates()
+        {
+            _targetLat = null;
+            _targetLng = null;
+            _avoidanceEngine.TryUpdateParams(null, null, out _, clearTarget: true);
+            UpdateTelemetryHud();
+            gMapControl1.Refresh();
         }
 
         private async Task SendChatQueryAsync()
@@ -837,6 +911,44 @@ namespace Moble_Proj01.Form
             {
                 SetAutoMode(true);
                 txtChatLog.AppendText("[ATC:LOCAL] AUTO (1) 강화학습 모드로 전환했습니다.\r\n");
+                return;
+            }
+
+            if (lower.Contains("해제") || lower.Contains("취소") || lower.Contains("clear"))
+            {
+                ClearTargetCoordinates();
+                txtChatLog.AppendText("[ATC:LOCAL] 목적지 좌표를 해제했습니다.\r\n");
+                return;
+            }
+
+            var cityCoords = new (string Name, double Lat, double Lng)[]
+            {
+                ("부산", 35.1796, 129.0756),
+                ("제주", 33.4996, 126.5312),
+                ("대구", 35.8714, 128.6014),
+                ("대전", 36.3504, 127.3845),
+                ("광주", 35.1595, 126.8526),
+                ("인천", 37.4563, 126.7052),
+                ("서울", 37.5665, 126.9780),
+            };
+            foreach (var city in cityCoords)
+            {
+                if (query.Contains(city.Name))
+                {
+                    SetTargetCoordinates(city.Lat, city.Lng);
+                    txtChatLog.AppendText($"[ATC:LOCAL] 목적지를 {city.Name} ({city.Lat:F4}, {city.Lng:F4})로 설정했습니다. 회피 비행 시작!\r\n");
+                    return;
+                }
+            }
+
+            var coordMatches = Regex.Matches(query, @"-?\d+(?:\.\d+)?");
+            if (coordMatches.Count >= 2 &&
+                double.TryParse(coordMatches[0].Value, out double parsedLat) &&
+                double.TryParse(coordMatches[1].Value, out double parsedLng) &&
+                Math.Abs(parsedLat) <= 90.0 && Math.Abs(parsedLng) <= 180.0)
+            {
+                SetTargetCoordinates(parsedLat, parsedLng);
+                txtChatLog.AppendText($"[ATC:LOCAL] 목적지 좌표를 ({parsedLat:F4}, {parsedLng:F4})로 설정했습니다. 회피 비행 시작!\r\n");
                 return;
             }
 
