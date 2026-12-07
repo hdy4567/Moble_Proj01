@@ -15,7 +15,8 @@ namespace Moble_Proj01.Data
         public string Callsign { get; set; } = string.Empty;
         public double Latitude { get; set; } 
         public double Longitude { get; set; }
-        public double TrueTrack { get; set; } 
+        public double TrueTrack { get; set; }
+        public double Velocity { get; set; } = 220.0;
     }
 }
 

@@ -10,7 +10,14 @@
 
   <ItemGroup>
     <PackageReference Include="GMap.NET.WinForms" Version="2.1.7" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.19.2" />
     <PackageReference Include="OpenSky" Version="1.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="assets\models\avoidance_policy.onnx">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>

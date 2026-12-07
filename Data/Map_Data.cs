@@ -134,6 +134,7 @@ namespace Moble_Proj01.Data
                                             double latitude = state[6].GetDouble();
                                             double longitude = state[5].GetDouble();
                                             double trueTrack = state[10].ValueKind == JsonValueKind.Number ? state[10].GetDouble() : 0.0;
+                                            double velocity = state[9].ValueKind == JsonValueKind.Number ? state[9].GetDouble() : 220.0;
 
                                             sb.AppendLine($"[{callsign}] ID: {icao24} | 위치: ({latitude:F4}, {longitude:F4}) | 방향: {trueTrack}도");
 
@@ -143,7 +144,8 @@ namespace Moble_Proj01.Data
                                                 Callsign = callsign,
                                                 Latitude = latitude,
                                                 Longitude = longitude,
-                                                TrueTrack = trueTrack
+                                                TrueTrack = trueTrack,
+                                                Velocity = velocity
                                             });
                                             break;
 

@@ -4,6 +4,7 @@ using GMap.NET.Projections;
 using GMap.NET.WindowsForms;
 using GMap.NET.WindowsForms.Markers;
 using Moble_Proj01.Data; // 데이터 폴더 참조
+using Moble_Proj01.Services;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -12,8 +13,10 @@ using System.Data;
 using System.Data.Entity.Migrations.Model;
 using System.Drawing;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -53,6 +56,28 @@ namespace Moble_Proj01.Form
         // 방향 데이터 저장 전역변수
         private float mainTrack = 0f;
         private int score = 0;
+
+        // 강화학습(Fast Loop) 및 챗봇 브릿지(Slow Loop)
+        private readonly AvoidanceEngine _avoidanceEngine;
+        private readonly TelemetryBridgeServer _telemetryBridge;
+        private static readonly HttpClient _chatHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        private double _ownSpeedMps = 220.0;
+        private bool _isAutoMode = true;
+        private AvoidanceCommand? _lastCommand;
+        private const double AutoStepSeconds = 0.5;
+
+        // 동적 HUD & 챗봇 UI 컨트롤
+        private Button btnAutoMode = null!;
+        private Button btnToggleChat = null!;
+        private Panel pnlTelemetryHud = null!;
+        private Label lblHudSource = null!;
+        private Label lblHudCoords = null!;
+        private Label lblHudKinematics = null!;
+        private Label lblHudCommand = null!;
+        private Panel pnlChatbot = null!;
+        private TextBox txtChatLog = null!;
+        private TextBox txtChatInput = null!;
+        private Button btnChatSend = null!;
 
 
         //  파괴된 비행기 ID를 보관
@@ -128,7 +153,18 @@ namespace Moble_Proj01.Form
             this.KeyPreview = true;
             this.KeyDown += Map_View_KeyDown;
 
+            // 강화학습 & 챗봇 엔진 초기화 및 HUD/컨트롤 배치
+            _avoidanceEngine = new AvoidanceEngine();
+            _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
+            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine);
 
+            InitializeAiOverlayControls();
+            this.FormClosing += (s, e) =>
+            {
+                _avoidanceEngine.OnCommandComputed -= AvoidanceEngine_OnCommandComputed;
+                _avoidanceEngine.Dispose();
+                _telemetryBridge.Dispose();
+            };
         }
 
 
@@ -180,6 +216,13 @@ namespace Moble_Proj01.Form
             {
                 rtreeRoot.Insert(flight);
             }
+
+            _avoidanceEngine.UpdateWorldState(
+                gMapControl1.Position.Lat,
+                gMapControl1.Position.Lng,
+                mainTrack,
+                _ownSpeedMps,
+                rtreeRoot);
 
             // 새로운 위치 데이터 수신 즉시 실시간 충돌 검사 수행
             Bumffercar();
@@ -250,6 +293,11 @@ namespace Moble_Proj01.Form
         /// </summary>
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (txtChatInput != null && txtChatInput.Focused)
+            {
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
+
             Keys key = keyData & Keys.KeyCode;
             if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right)
             {
@@ -308,6 +356,13 @@ namespace Moble_Proj01.Form
             if (positionChanged)
             {
                 e.Handled = true;
+                _avoidanceEngine.UpdateWorldState(
+                    gMapControl1.Position.Lat,
+                    gMapControl1.Position.Lng,
+                    mainTrack,
+                    _ownSpeedMps,
+                    rtreeRoot);
+                UpdateTelemetryHud();
                 gMapControl1.Refresh();
             }
 
@@ -323,6 +378,15 @@ namespace Moble_Proj01.Form
         private void MapView_Load(object sender, EventArgs e)
         {
             dataForm = new Map_Data();
+            _avoidanceEngine.UpdateWorldState(
+                gMapControl1.Position.Lat,
+                gMapControl1.Position.Lng,
+                mainTrack,
+                _ownSpeedMps,
+                rtreeRoot);
+            _avoidanceEngine.Start();
+            _telemetryBridge.Start();
+            UpdateTelemetryHud();
 
             // 전투기 배경 누끼따기 (흰색 배경 제거), 
             // 흰색 배경을 투명처리 해주는 함수이므로, 누끼 따주는 작업 필수임. 그레이색이여도 아마 안됌
@@ -446,6 +510,275 @@ namespace Moble_Proj01.Form
 
             //     @ 마우스 롤 아웃 시 휠 인식마다 10% 증가 
             //     @ 드래그 시, 파랑색 생기는 윈도 API
+        }
+
+        private void InitializeAiOverlayControls()
+        {
+            btnAutoMode = new Button
+            {
+                Text = "MODE: AUTO (1)",
+                Size = new Size(135, 32),
+                Location = new Point(this.ClientSize.Width - 275, 12),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = Color.FromArgb(14, 165, 233),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("맑은 고딕", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnAutoMode.FlatAppearance.BorderSize = 0;
+            btnAutoMode.Click += (s, e) =>
+            {
+                _isAutoMode = !_isAutoMode;
+                btnAutoMode.Text = _isAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
+                btnAutoMode.BackColor = _isAutoMode
+                    ? Color.FromArgb(14, 165, 233)
+                    : Color.FromArgb(71, 85, 105);
+                _avoidanceEngine.TryUpdateParams(null, _isAutoMode ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
+                UpdateTelemetryHud();
+            };
+
+            btnToggleChat = new Button
+            {
+                Text = "ATC CHATBOT",
+                Size = new Size(120, 32),
+                Location = new Point(this.ClientSize.Width - 132, 12),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = Color.FromArgb(16, 185, 129),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("맑은 고딕", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnToggleChat.FlatAppearance.BorderSize = 0;
+            btnToggleChat.Click += (s, e) =>
+            {
+                pnlChatbot.Visible = !pnlChatbot.Visible;
+                if (pnlChatbot.Visible)
+                {
+                    pnlChatbot.BringToFront();
+                    txtChatInput.Focus();
+                }
+            };
+
+            pnlTelemetryHud = new Panel
+            {
+                Size = new Size(275, 92),
+                Location = new Point(14, this.ClientSize.Height - 106),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
+                BackColor = Color.FromArgb(220, 15, 23, 42)
+            };
+
+            lblHudSource = new Label
+            {
+                Text = "AUTOPILOT: ONNX_RL",
+                Location = new Point(10, 8),
+                Size = new Size(255, 18),
+                ForeColor = Color.FromArgb(56, 189, 248),
+                Font = new Font("Consolas", 9.5F, FontStyle.Bold),
+                BackColor = Color.Transparent
+            };
+            lblHudCoords = new Label
+            {
+                Text = "POS: 37.5665° N, 126.9780° E",
+                Location = new Point(10, 28),
+                Size = new Size(255, 18),
+                ForeColor = Color.White,
+                Font = new Font("Consolas", 9F),
+                BackColor = Color.Transparent
+            };
+            lblHudKinematics = new Label
+            {
+                Text = "HDG: 000.0° | SPD: 220 m/s",
+                Location = new Point(10, 48),
+                Size = new Size(255, 18),
+                ForeColor = Color.FromArgb(52, 211, 153),
+                Font = new Font("Consolas", 9F),
+                BackColor = Color.Transparent
+            };
+            lblHudCommand = new Label
+            {
+                Text = "RL CMD: ΔHDG +0.0° | ΔSPD +0.0",
+                Location = new Point(10, 68),
+                Size = new Size(255, 18),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+
+            pnlTelemetryHud.Controls.Add(lblHudSource);
+            pnlTelemetryHud.Controls.Add(lblHudCoords);
+            pnlTelemetryHud.Controls.Add(lblHudKinematics);
+            pnlTelemetryHud.Controls.Add(lblHudCommand);
+
+            pnlChatbot = new Panel
+            {
+                Size = new Size(300, 220),
+                Location = new Point(this.ClientSize.Width - 312, 50),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = Color.FromArgb(235, 15, 23, 42),
+                Visible = false
+            };
+
+            txtChatLog = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Location = new Point(8, 8),
+                Size = new Size(284, 168),
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("맑은 고딕", 8.5F),
+                Text = "[ATC AI] 연결 포트: 18081 (Telemetry: 18080)\r\n질문을 입력하세요. (예: 현재 주변 위험 기체 알려줘)\r\n"
+            };
+
+            txtChatInput = new TextBox
+            {
+                Location = new Point(8, 184),
+                Size = new Size(216, 26),
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("맑은 고딕", 9F)
+            };
+            txtChatInput.KeyDown += async (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    await SendChatQueryAsync();
+                }
+            };
+
+            btnChatSend = new Button
+            {
+                Text = "SEND",
+                Location = new Point(230, 183),
+                Size = new Size(62, 26),
+                BackColor = Color.FromArgb(14, 165, 233),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("맑은 고딕", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnChatSend.FlatAppearance.BorderSize = 0;
+            btnChatSend.Click += async (s, e) => await SendChatQueryAsync();
+
+            pnlChatbot.Controls.Add(txtChatLog);
+            pnlChatbot.Controls.Add(txtChatInput);
+            pnlChatbot.Controls.Add(btnChatSend);
+
+            this.Controls.Add(btnAutoMode);
+            this.Controls.Add(btnToggleChat);
+            this.Controls.Add(pnlTelemetryHud);
+            this.Controls.Add(pnlChatbot);
+
+            btnAutoMode.BringToFront();
+            btnToggleChat.BringToFront();
+            pnlTelemetryHud.BringToFront();
+        }
+
+        private void AvoidanceEngine_OnCommandComputed(object? sender, AvoidanceCommand cmd)
+        {
+            if (!_isAutoMode || cmd.ActiveSource == "MANUAL")
+                return;
+
+            if (IsDisposed || !IsHandleCreated)
+                return;
+
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed || !_isAutoMode)
+                    return;
+
+                _lastCommand = cmd;
+                double newHeading = ((mainTrack + cmd.DeltaHeadingDeg) % 360.0 + 360.0) % 360.0;
+                double newSpeed = Math.Clamp(_ownSpeedMps + cmd.DeltaSpeedMps, AvoidanceEngine.MinOwnSpeedMps, AvoidanceEngine.MaxOwnSpeedMps);
+                double rad = newHeading * Math.PI / 180.0;
+                double stepKm = (newSpeed / 1000.0) * AutoStepSeconds;
+                double cosLat = Math.Max(0.1, Math.Cos(gMapControl1.Position.Lat * Math.PI / 180.0));
+                double newLat = gMapControl1.Position.Lat + (stepKm * Math.Cos(rad)) / 111.0;
+                double newLng = gMapControl1.Position.Lng + (stepKm * Math.Sin(rad)) / (111.0 * cosLat);
+
+                mainTrack = (float)newHeading;
+                _ownSpeedMps = newSpeed;
+                gMapControl1.Position = new PointLatLng(newLat, newLng);
+
+                _avoidanceEngine.UpdateWorldState(newLat, newLng, mainTrack, _ownSpeedMps, rtreeRoot);
+                UpdateTelemetryHud();
+                gMapControl1.Refresh();
+                Bumffercar();
+            }));
+        }
+
+        private void UpdateTelemetryHud()
+        {
+            if (lblHudSource == null || IsDisposed)
+                return;
+
+            lblHudCoords.Text = $"POS: {gMapControl1.Position.Lat:F4}° N, {gMapControl1.Position.Lng:F4}° E";
+            lblHudKinematics.Text = $"HDG: {mainTrack:000.0}° | SPD: {_ownSpeedMps:F0} m/s";
+
+            if (!_isAutoMode)
+            {
+                lblHudSource.Text = "AUTOPILOT: MANUAL";
+                lblHudSource.ForeColor = Color.FromArgb(148, 163, 184);
+                lblHudCommand.Text = "RL CMD: ΔHDG +0.0° | ΔSPD +0.0";
+                return;
+            }
+
+            if (_lastCommand != null)
+            {
+                lblHudSource.Text = $"AUTOPILOT: {_lastCommand.ActiveSource}";
+                lblHudSource.ForeColor = _lastCommand.ActiveSource switch
+                {
+                    "HARD_INTERLOCK" => Color.FromArgb(248, 113, 113),
+                    "ONNX_RL" => Color.FromArgb(56, 189, 248),
+                    _ => Color.FromArgb(52, 211, 153)
+                };
+                lblHudCommand.Text = $"RL CMD: ΔHDG {_lastCommand.DeltaHeadingDeg:+0.0;-0.0;+0.0}° | ΔSPD {_lastCommand.DeltaSpeedMps:+0.0;-0.0;+0.0}";
+            }
+        }
+
+        private async Task SendChatQueryAsync()
+        {
+            string query = txtChatInput.Text.Trim();
+            if (string.IsNullOrEmpty(query))
+                return;
+
+            txtChatInput.Clear();
+            txtChatLog.AppendText($"\r\n[YOU] {query}\r\n");
+            btnChatSend.Enabled = false;
+
+            try
+            {
+                string payload = JsonSerializer.Serialize(new { query });
+                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                using var resp = await _chatHttpClient.PostAsync("http://127.0.0.1:18081/chat", content);
+                string body = await resp.Content.ReadAsStringAsync();
+
+                using var doc = JsonDocument.Parse(body);
+                if (resp.IsSuccessStatusCode && doc.RootElement.TryGetProperty("summary", out var sumProp))
+                {
+                    string risk = doc.RootElement.TryGetProperty("risk_level", out var rProp) ? rProp.GetString() ?? "NORMAL" : "NORMAL";
+                    txtChatLog.AppendText($"[ATC:{risk}] {sumProp.GetString()}\r\n");
+                }
+                else
+                {
+                    string err = doc.RootElement.TryGetProperty("message", out var mProp) ? mProp.GetString() ?? body : body;
+                    txtChatLog.AppendText($"[ATC:ERR] {err}\r\n");
+                }
+            }
+            catch (Exception ex)
+            {
+                txtChatLog.AppendText($"[ATC:OFFLINE] 챗봇 서버(18081) 연결 실패: {ex.Message}\r\n(실행: python -m uvicorn chatbot.app:app --port 18081)\r\n");
+            }
+            finally
+            {
+                btnChatSend.Enabled = true;
+            }
         }
     }
 
