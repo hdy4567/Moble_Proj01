@@ -11,9 +11,12 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Data.Entity.Migrations.Model;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -61,6 +64,7 @@ namespace Moble_Proj01.Form
         private readonly AvoidanceEngine _avoidanceEngine;
         private readonly TelemetryBridgeServer _telemetryBridge;
         private static readonly HttpClient _chatHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        private Process? _chatbotProcess;
         private double _ownSpeedMps = 220.0;
         private bool _isAutoMode = true;
         private AvoidanceCommand? _lastCommand;
@@ -164,6 +168,7 @@ namespace Moble_Proj01.Form
                 _avoidanceEngine.OnCommandComputed -= AvoidanceEngine_OnCommandComputed;
                 _avoidanceEngine.Dispose();
                 _telemetryBridge.Dispose();
+                StopChatbotServer();
             };
         }
 
@@ -386,6 +391,7 @@ namespace Moble_Proj01.Form
                 rtreeRoot);
             _avoidanceEngine.Start();
             _telemetryBridge.Start();
+            StartChatbotServer();
             UpdateTelemetryHud();
 
             // 전투기 배경 누끼따기 (흰색 배경 제거), 
@@ -779,6 +785,72 @@ namespace Moble_Proj01.Form
             {
                 btnChatSend.Enabled = true;
             }
+        }
+
+        private void StartChatbotServer()
+        {
+            try
+            {
+                using (var probe = new TcpClient())
+                {
+                    if (probe.ConnectAsync("127.0.0.1", 18081).Wait(250))
+                    {
+                        return; // 이미 실행 중
+                    }
+                }
+            }
+            catch { }
+
+            string? repoRoot = FindRepoRootWithChatbot();
+            if (repoRoot == null)
+                return;
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = "-m uvicorn chatbot.app:app --host 127.0.0.1 --port 18081",
+                    WorkingDirectory = repoRoot,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false
+                };
+                _chatbotProcess = Process.Start(psi);
+            }
+            catch
+            {
+                // Python 미설치 시에도 Fast Loop 비행은 정상 동작
+            }
+        }
+
+        private void StopChatbotServer()
+        {
+            try
+            {
+                if (_chatbotProcess != null && !_chatbotProcess.HasExited)
+                {
+                    _chatbotProcess.Kill(entireProcessTree: true);
+                }
+                _chatbotProcess?.Dispose();
+                _chatbotProcess = null;
+            }
+            catch { }
+        }
+
+        private static string? FindRepoRootWithChatbot()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "chatbot", "app.py")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+            return null;
         }
     }
 
