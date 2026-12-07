@@ -139,6 +139,33 @@ namespace Moble_Proj01.Controls
             return bmp;
         }
 
+        public void UpdateOwnshipPose(double lat, double lng, double angle)
+        {
+            _centerLat = lat;
+            _centerLng = lng;
+            _playerAngle = angle;
+            Position = new PointLatLng(_centerLat, _centerLng);
+
+            if (_ownshipMarker == null)
+            {
+                UpdateOwnshipMarker();
+                return;
+            }
+
+            _ownshipMarker.Position = Position;
+            if (_ownshipMarker.Shape is Image img)
+            {
+                if (img.RenderTransform is RotateTransform rt)
+                {
+                    rt.Angle = _playerAngle;
+                }
+                else
+                {
+                    img.RenderTransform = new RotateTransform(_playerAngle);
+                }
+            }
+        }
+
         private void UpdateOwnshipMarker()
         {
             if (_ownshipMarker != null)

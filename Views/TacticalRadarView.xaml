@@ -154,6 +154,18 @@
                     <TextBlock x:Name="TxtHeading" Text="000° (NORTH)" Foreground="#059669" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
                 </Grid>
                 <Grid Margin="0,2">
+                    <TextBlock Text="AIRSPEED" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtSpeed" Text="220 m/s" Foreground="#0F172A" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="AUTOPILOT" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtAutoSource" Text="ONNX_RL" Foreground="#0284C7" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
+                    <TextBlock Text="RL COMMAND" Foreground="#64748B" FontSize="11"/>
+                    <TextBlock x:Name="TxtRlCommand" Text="ΔHDG +0.0° | ΔSPD +0.0" Foreground="#475569" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
+                </Grid>
+                <Grid Margin="0,2">
                     <TextBlock Text="INTERCEPT RANGE" Foreground="#64748B" FontSize="11"/>
                     <TextBlock Text="0.300° (~33 KM)" Foreground="#DB2777" FontSize="11" FontWeight="Bold" HorizontalAlignment="Right" FontFamily="Consolas"/>
                 </Grid>

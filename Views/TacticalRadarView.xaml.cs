@@ -23,8 +23,9 @@ namespace Moble_Proj01.Views
         // 점수 백킹 필드 (무한 재귀 방지)
         private int _score = 0;
         private double _ownSpeedMps = 220.0;
+        private AvoidanceCommand? _lastCommand;
         private const double MinOwnSpeedMps = 60.0;
-        private const double AutoStepSeconds = 0.1;
+        private const double AutoStepSeconds = 0.5;
 
         public TacticalRadarView()
         {
@@ -217,10 +218,30 @@ namespace Moble_Proj01.Views
                 90.0 => "090° (EAST)",
                 180.0 => "180° (SOUTH)",
                 270.0 => "270° (WEST)",
-                _ => $"{RadarDisplay.PlayerAngle:F0}°"
+                _ => $"{RadarDisplay.PlayerAngle:F1}°"
             };
             TxtHeading.Text = headingStr;
+            TxtSpeed.Text = $"{_ownSpeedMps:F0} m/s";
             TxtZoom.Text = RadarDisplay.ZoomLevel.ToString();
+
+            bool isAuto = ToggleAutoMode?.IsChecked == true;
+            if (!isAuto)
+            {
+                TxtAutoSource.Text = "MANUAL";
+                TxtAutoSource.Foreground = System.Windows.Media.Brushes.SlateGray;
+                TxtRlCommand.Text = "ΔHDG +0.0° | ΔSPD +0.0";
+            }
+            else if (_lastCommand != null)
+            {
+                TxtAutoSource.Text = _lastCommand.ActiveSource;
+                TxtAutoSource.Foreground = _lastCommand.ActiveSource switch
+                {
+                    "HARD_INTERLOCK" => System.Windows.Media.Brushes.Crimson,
+                    "ONNX_RL" => System.Windows.Media.Brushes.DeepSkyBlue,
+                    _ => System.Windows.Media.Brushes.SeaGreen
+                };
+                TxtRlCommand.Text = $"ΔHDG {_lastCommand.DeltaHeadingDeg:+0.0;-0.0;+0.0}° | ΔSPD {_lastCommand.DeltaSpeedMps:+0.0;-0.0;+0.0}";
+            }
         }
 
         private void BtnMoveUp_Click(object sender, RoutedEventArgs e)
@@ -322,18 +343,19 @@ namespace Moble_Proj01.Views
                 if (!IsLoaded)
                     return;
 
+                _lastCommand = cmd;
                 double newHeading = ((RadarDisplay.PlayerAngle + cmd.DeltaHeadingDeg) % 360.0 + 360.0) % 360.0;
                 double newSpeed = Math.Clamp(_ownSpeedMps + cmd.DeltaSpeedMps, MinOwnSpeedMps, AvoidanceEngine.MaxOwnSpeedMps);
                 double rad = newHeading * Math.PI / 180.0;
                 double stepKm = (newSpeed / 1000.0) * AutoStepSeconds;
                 double cosLat = Math.Max(0.1, Math.Cos(RadarDisplay.CenterLat * Math.PI / 180.0));
+                double newLat = RadarDisplay.CenterLat + (stepKm * Math.Cos(rad)) / 111.0;
+                double newLng = RadarDisplay.CenterLng + (stepKm * Math.Sin(rad)) / (111.0 * cosLat);
 
                 _ownSpeedMps = newSpeed;
-                RadarDisplay.PlayerAngle = newHeading;
-                RadarDisplay.CenterLat += (stepKm * Math.Cos(rad)) / 111.0;
-                RadarDisplay.CenterLng += (stepKm * Math.Sin(rad)) / (111.0 * cosLat);
+                RadarDisplay.UpdateOwnshipPose(newLat, newLng, newHeading);
 
-                _avoidanceEngine.UpdateWorldState(RadarDisplay.CenterLat, RadarDisplay.CenterLng, RadarDisplay.PlayerAngle, _ownSpeedMps, _spatialTree);
+                _avoidanceEngine.UpdateWorldState(newLat, newLng, newHeading, _ownSpeedMps, _spatialTree);
                 UpdateTelemetryUI();
                 CheckCollisions();
             });
@@ -347,6 +369,7 @@ namespace Moble_Proj01.Views
             bool isAuto = ToggleAutoMode.IsChecked == true;
             ToggleAutoMode.Content = isAuto ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
             _avoidanceEngine.TryUpdateParams(null, isAuto ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
+            UpdateTelemetryUI();
             Focus();
         }
     }
