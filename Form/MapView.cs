@@ -761,29 +761,78 @@ namespace Moble_Proj01.Form
             try
             {
                 string payload = JsonSerializer.Serialize(new { query });
-                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-                using var resp = await _chatHttpClient.PostAsync("http://127.0.0.1:18081/chat", content);
-                string body = await resp.Content.ReadAsStringAsync();
+                HttpResponseMessage? resp = null;
+                Exception? lastConnEx = null;
 
-                using var doc = JsonDocument.Parse(body);
-                if (resp.IsSuccessStatusCode && doc.RootElement.TryGetProperty("summary", out var sumProp))
+                for (int attempt = 0; attempt < 6; attempt++)
                 {
-                    string risk = doc.RootElement.TryGetProperty("risk_level", out var rProp) ? rProp.GetString() ?? "NORMAL" : "NORMAL";
-                    txtChatLog.AppendText($"[ATC:{risk}] {sumProp.GetString()}\r\n");
+                    try
+                    {
+                        using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                        resp = await _chatHttpClient.PostAsync("http://127.0.0.1:18081/chat", content);
+                        lastConnEx = null;
+                        break;
+                    }
+                    catch (HttpRequestException ex)
+                    {
+                        lastConnEx = ex;
+                        if (attempt == 0)
+                            StartChatbotServer();
+                        await Task.Delay(500);
+                    }
                 }
-                else
+
+                if (resp == null)
                 {
-                    string err = doc.RootElement.TryGetProperty("message", out var mProp) ? mProp.GetString() ?? body : body;
-                    txtChatLog.AppendText($"[ATC:ERR] {err}\r\n");
+                    txtChatLog.AppendText($"[ATC:OFFLINE] 챗봇 서버(18081) 연결 실패: {lastConnEx?.Message}\r\n");
+                    AppendLocalTelemetryFallback();
+                    return;
+                }
+
+                using (resp)
+                {
+                    string body = await resp.Content.ReadAsStringAsync();
+                    using var doc = JsonDocument.Parse(body);
+                    if (resp.IsSuccessStatusCode && doc.RootElement.TryGetProperty("summary", out var sumProp))
+                    {
+                        string risk = doc.RootElement.TryGetProperty("risk_level", out var rProp) ? rProp.GetString() ?? "NORMAL" : "NORMAL";
+                        txtChatLog.AppendText($"[ATC:{risk}] {sumProp.GetString()}\r\n");
+                    }
+                    else if ((int)resp.StatusCode == 503)
+                    {
+                        txtChatLog.AppendText("[ATC:OLLAMA_OFFLINE] 챗봇 서버(18081)는 연결되었으나 Ollama(11434)가 꺼져 있습니다.\r\n");
+                        AppendLocalTelemetryFallback();
+                    }
+                    else
+                    {
+                        string err = doc.RootElement.TryGetProperty("message", out var mProp) ? mProp.GetString() ?? body : body;
+                        txtChatLog.AppendText($"[ATC:ERR] {err}\r\n");
+                    }
                 }
             }
             catch (Exception ex)
             {
-                txtChatLog.AppendText($"[ATC:OFFLINE] 챗봇 서버(18081) 연결 실패: {ex.Message}\r\n(실행: python -m uvicorn chatbot.app:app --port 18081)\r\n");
+                txtChatLog.AppendText($"[ATC:ERR] {ex.Message}\r\n");
             }
             finally
             {
                 btnChatSend.Enabled = true;
+            }
+        }
+
+        private void AppendLocalTelemetryFallback()
+        {
+            var snap = _avoidanceEngine.GetSnapshot();
+            int nearbyCount = snap.NearbyAircraft.Count;
+            int alertCount = snap.CpaAlerts.Count;
+            txtChatLog.AppendText(
+                $"[LOCAL_TELEMETRY] 모드={snap.Mode} ({snap.LastCommand.ActiveSource}), " +
+                $"위치=({snap.OwnLat:F4}, {snap.OwnLng:F4}), 주변={nearbyCount}기, CPA경보={alertCount}건\r\n");
+            foreach (var alert in snap.CpaAlerts.Take(3))
+            {
+                string tag = alert.InterlockTriggered ? "CRITICAL" : "ADVISORY";
+                txtChatLog.AppendText(
+                    $"  - [{tag}] {alert.Callsign} ({alert.Icao24}) 거리={alert.CurrentDistKm:F1}km, CPA={alert.CpaDistKm:F1}km\r\n");
             }
         }
 
