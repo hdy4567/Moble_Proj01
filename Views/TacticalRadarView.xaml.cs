@@ -22,6 +22,9 @@ namespace Moble_Proj01.Views
 
         // 점수 백킹 필드 (무한 재귀 방지)
         private int _score = 0;
+        private double _ownSpeedMps = 220.0;
+        private const double MinOwnSpeedMps = 60.0;
+        private const double AutoStepSeconds = 0.1;
 
         public TacticalRadarView()
         {
@@ -32,6 +35,7 @@ namespace Moble_Proj01.Views
             _openSkyService.OnStatusUpdated += OpenSkyService_OnStatusUpdated;
 
             _avoidanceEngine = new AvoidanceEngine();
+            _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
             _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine);
             RadarDisplay.ExplosionScreenRequested += (x, y) => EffectsOverlay.TriggerExplosionAtScreen(x, y);
 
@@ -60,6 +64,7 @@ namespace Moble_Proj01.Views
             {
                 _openSkyService.Stop();
                 _avoidanceEngine.Stop();
+                _avoidanceEngine.OnCommandComputed -= AvoidanceEngine_OnCommandComputed;
             };
 
             PreviewKeyDown += OnPreviewKeyDown;
@@ -93,7 +98,7 @@ namespace Moble_Proj01.Views
 
                 _allFlights = activeDict;
                 _spatialTree = tree;
-                _avoidanceEngine.UpdateWorldState(RadarDisplay.CenterLat, RadarDisplay.CenterLng, RadarDisplay.PlayerAngle, 220.0, _spatialTree);
+                _avoidanceEngine.UpdateWorldState(RadarDisplay.CenterLat, RadarDisplay.CenterLng, RadarDisplay.PlayerAngle, _ownSpeedMps, _spatialTree);
                 RadarDisplay.CurrentFlights = _allFlights;
                 TxtContactCount.Text = _allFlights.Count.ToString();
 
@@ -151,6 +156,7 @@ namespace Moble_Proj01.Views
             if (moved)
             {
                 e.Handled = true;
+                _avoidanceEngine.UpdateWorldState(RadarDisplay.CenterLat, RadarDisplay.CenterLng, RadarDisplay.PlayerAngle, _ownSpeedMps, _spatialTree);
                 UpdateTelemetryUI();
                 CheckCollisions();
             }
@@ -304,6 +310,33 @@ namespace Moble_Proj01.Views
                 EffectsOverlay.ShowShieldPulse = RadarDisplay.ShowShieldPulse;
             }
             Focus();
+        }
+
+        private void AvoidanceEngine_OnCommandComputed(object? sender, AvoidanceCommand cmd)
+        {
+            if (cmd.ActiveSource == "MANUAL")
+                return;
+
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!IsLoaded)
+                    return;
+
+                double newHeading = ((RadarDisplay.PlayerAngle + cmd.DeltaHeadingDeg) % 360.0 + 360.0) % 360.0;
+                double newSpeed = Math.Clamp(_ownSpeedMps + cmd.DeltaSpeedMps, MinOwnSpeedMps, AvoidanceEngine.MaxOwnSpeedMps);
+                double rad = newHeading * Math.PI / 180.0;
+                double stepKm = (newSpeed / 1000.0) * AutoStepSeconds;
+                double cosLat = Math.Max(0.1, Math.Cos(RadarDisplay.CenterLat * Math.PI / 180.0));
+
+                _ownSpeedMps = newSpeed;
+                RadarDisplay.PlayerAngle = newHeading;
+                RadarDisplay.CenterLat += (stepKm * Math.Cos(rad)) / 111.0;
+                RadarDisplay.CenterLng += (stepKm * Math.Sin(rad)) / (111.0 * cosLat);
+
+                _avoidanceEngine.UpdateWorldState(RadarDisplay.CenterLat, RadarDisplay.CenterLng, RadarDisplay.PlayerAngle, _ownSpeedMps, _spatialTree);
+                UpdateTelemetryUI();
+                CheckCollisions();
+            });
         }
 
         private void ToggleAutoMode_Changed(object sender, RoutedEventArgs e)
