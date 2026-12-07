@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -9,44 +10,50 @@ using System.Threading.Tasks;
 namespace Moble_Proj01.Services
 {
     /// <summary>
-    /// Lightweight local HTTP bridge exposing read-only telemetry to the Slow Loop (Chatbot)
+    /// Lightweight local TCP/HTTP bridge exposing read-only telemetry to the Slow Loop (Chatbot)
     /// and accepting only validated (safety_km, mode) parameter updates.
+    /// Uses TcpListener to avoid Windows HTTP.sys URL ACL / PID 4 conflicts.
     /// </summary>
     public sealed class TelemetryBridgeServer : IDisposable
     {
         private readonly AvoidanceEngine _engine;
-        private readonly HttpListener _listener = new();
+        private readonly IPAddress _address;
+        private readonly int _port;
+        private TcpListener? _listener;
         private CancellationTokenSource? _cts;
 
         public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/")
         {
             _engine = engine;
-            _listener.Prefixes.Add(prefix);
+            var uri = new Uri(prefix);
+            _address = IPAddress.TryParse(uri.Host, out var ip) ? ip : IPAddress.Loopback;
+            _port = uri.Port > 0 ? uri.Port : 18080;
         }
 
         public void Start()
         {
-            if (_listener.IsListening) return;
+            if (_listener != null) return;
             try
             {
+                _listener = new TcpListener(_address, _port);
                 _listener.Start();
                 _cts = new CancellationTokenSource();
                 _ = Task.Run(() => ListenLoopAsync(_cts.Token));
             }
             catch
             {
-                // Port already in use or restricted; Fast Loop continues unaffected
+                _listener = null;
             }
         }
 
         private async Task ListenLoopAsync(CancellationToken token)
         {
-            while (!token.IsCancellationRequested && _listener.IsListening)
+            while (!token.IsCancellationRequested && _listener != null)
             {
                 try
                 {
-                    var ctx = await _listener.GetContextAsync().ConfigureAwait(false);
-                    _ = Task.Run(() => HandleRequestAsync(ctx), token);
+                    var client = await _listener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                    _ = Task.Run(() => HandleClientAsync(client), token);
                 }
                 catch
                 {
@@ -55,65 +62,109 @@ namespace Moble_Proj01.Services
             }
         }
 
-        private async Task HandleRequestAsync(HttpListenerContext ctx)
+        private async Task HandleClientAsync(TcpClient client)
         {
-            try
+            using (client)
             {
-                string path = ctx.Request.Url?.AbsolutePath ?? "/";
-                if (ctx.Request.HttpMethod == "GET" && path == "/telemetry")
+                try
                 {
-                    var snap = _engine.GetSnapshot();
-                    await WriteJsonAsync(ctx.Response, 200, snap);
-                    return;
-                }
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
 
-                if (ctx.Request.HttpMethod == "POST" && path == "/params")
-                {
-                    using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
-                    string body = await reader.ReadToEndAsync();
-                    using var doc = JsonDocument.Parse(body);
-                    double? safetyKm = doc.RootElement.TryGetProperty("safety_km", out var sProp) && sProp.ValueKind == JsonValueKind.Number
-                        ? sProp.GetDouble() : null;
-                    AvoidanceMode? mode = null;
-                    if (doc.RootElement.TryGetProperty("mode", out var mProp) && mProp.ValueKind == JsonValueKind.String)
+                    string? requestLine = await reader.ReadLineAsync().ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(requestLine))
+                        return;
+
+                    string[] parts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    string method = parts.Length > 0 ? parts[0].ToUpperInvariant() : "GET";
+                    string rawPath = parts.Length > 1 ? parts[1] : "/";
+                    string path = rawPath.Split('?')[0];
+
+                    int contentLength = 0;
+                    string? line;
+                    while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync().ConfigureAwait(false)))
                     {
-                        if (Enum.TryParse<AvoidanceMode>(mProp.GetString(), true, out var parsed))
-                            mode = parsed;
-                        else
+                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                         {
-                            await WriteJsonAsync(ctx.Response, 400, new { error = "Invalid mode" });
-                            return;
+                            int.TryParse(line.Substring("Content-Length:".Length).Trim(), out contentLength);
                         }
                     }
 
-                    bool ok = _engine.TryUpdateParams(safetyKm, mode, out string msg);
-                    await WriteJsonAsync(ctx.Response, ok ? 200 : 400, new { ok, message = msg });
-                    return;
-                }
+                    string body = string.Empty;
+                    if (contentLength > 0)
+                    {
+                        char[] buf = new char[contentLength];
+                        int totalRead = 0;
+                        while (totalRead < contentLength)
+                        {
+                            int n = await reader.ReadAsync(buf, totalRead, contentLength - totalRead).ConfigureAwait(false);
+                            if (n <= 0) break;
+                            totalRead += n;
+                        }
+                        body = new string(buf, 0, totalRead);
+                    }
 
-                await WriteJsonAsync(ctx.Response, 404, new { error = "Not found" });
-            }
-            catch (Exception ex)
-            {
-                await WriteJsonAsync(ctx.Response, 500, new { error = ex.Message });
+                    if (method == "GET" && path == "/telemetry")
+                    {
+                        var snap = _engine.GetSnapshot();
+                        await WriteHttpJsonAsync(stream, 200, "OK", snap).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (method == "POST" && path == "/params")
+                    {
+                        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+                        double? safetyKm = doc.RootElement.TryGetProperty("safety_km", out var sProp) && sProp.ValueKind == JsonValueKind.Number
+                            ? sProp.GetDouble() : null;
+                        AvoidanceMode? mode = null;
+                        if (doc.RootElement.TryGetProperty("mode", out var mProp) && mProp.ValueKind == JsonValueKind.String)
+                        {
+                            if (Enum.TryParse<AvoidanceMode>(mProp.GetString(), true, out var parsed))
+                                mode = parsed;
+                            else
+                            {
+                                await WriteHttpJsonAsync(stream, 400, "Bad Request", new { error = "Invalid mode" }).ConfigureAwait(false);
+                                return;
+                            }
+                        }
+
+                        bool ok = _engine.TryUpdateParams(safetyKm, mode, out string msg);
+                        await WriteHttpJsonAsync(stream, ok ? 200 : 400, ok ? "OK" : "Bad Request", new { ok, message = msg }).ConfigureAwait(false);
+                        return;
+                    }
+
+                    await WriteHttpJsonAsync(stream, 404, "Not Found", new { error = "Not found" }).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        await WriteHttpJsonAsync(client.GetStream(), 500, "Internal Server Error", new { error = ex.Message }).ConfigureAwait(false);
+                    }
+                    catch { }
+                }
             }
         }
 
-        private static async Task WriteJsonAsync(HttpListenerResponse resp, int statusCode, object payload)
+        private static async Task WriteHttpJsonAsync(NetworkStream stream, int statusCode, string reason, object payload)
         {
-            resp.StatusCode = statusCode;
-            resp.ContentType = "application/json; charset=utf-8";
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
-            resp.ContentLength64 = bytes.Length;
-            await resp.OutputStream.WriteAsync(bytes);
-            resp.Close();
+            byte[] jsonBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
+            string header =
+                $"HTTP/1.1 {statusCode} {reason}\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                $"Content-Length: {jsonBytes.Length}\r\n" +
+                "Connection: close\r\n\r\n";
+            byte[] headerBytes = Encoding.UTF8.GetBytes(header);
+            await stream.WriteAsync(headerBytes).ConfigureAwait(false);
+            await stream.WriteAsync(jsonBytes).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
         }
 
         public void Dispose()
         {
             _cts?.Cancel();
-            if (_listener.IsListening) _listener.Stop();
-            _listener.Close();
+            try { _listener?.Stop(); } catch { }
+            _listener = null;
             _cts?.Dispose();
         }
     }

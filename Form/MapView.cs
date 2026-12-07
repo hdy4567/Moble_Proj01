@@ -20,6 +20,7 @@ using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -533,16 +534,7 @@ namespace Moble_Proj01.Form
                 Cursor = Cursors.Hand
             };
             btnAutoMode.FlatAppearance.BorderSize = 0;
-            btnAutoMode.Click += (s, e) =>
-            {
-                _isAutoMode = !_isAutoMode;
-                btnAutoMode.Text = _isAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
-                btnAutoMode.BackColor = _isAutoMode
-                    ? Color.FromArgb(14, 165, 233)
-                    : Color.FromArgb(71, 85, 105);
-                _avoidanceEngine.TryUpdateParams(null, _isAutoMode ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
-                UpdateTelemetryHud();
-            };
+            btnAutoMode.Click += (s, e) => SetAutoMode(!_isAutoMode);
 
             btnToggleChat = new Button
             {
@@ -785,7 +777,7 @@ namespace Moble_Proj01.Form
                 if (resp == null)
                 {
                     txtChatLog.AppendText($"[ATC:OFFLINE] 챗봇 서버(18081) 연결 실패: {lastConnEx?.Message}\r\n");
-                    AppendLocalTelemetryFallback();
+                    HandleOfflineChatCommandAndTelemetry(query);
                     return;
                 }
 
@@ -800,8 +792,7 @@ namespace Moble_Proj01.Form
                     }
                     else if ((int)resp.StatusCode == 503)
                     {
-                        txtChatLog.AppendText("[ATC:OLLAMA_OFFLINE] 챗봇 서버(18081)는 연결되었으나 Ollama(11434)가 꺼져 있습니다.\r\n");
-                        AppendLocalTelemetryFallback();
+                        HandleOfflineChatCommandAndTelemetry(query);
                     }
                     else
                     {
@@ -820,19 +811,65 @@ namespace Moble_Proj01.Form
             }
         }
 
-        private void AppendLocalTelemetryFallback()
+        private void SetAutoMode(bool isAuto)
         {
+            _isAutoMode = isAuto;
+            btnAutoMode.Text = _isAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
+            btnAutoMode.BackColor = _isAutoMode
+                ? Color.FromArgb(14, 165, 233)
+                : Color.FromArgb(71, 85, 105);
+            _avoidanceEngine.TryUpdateParams(null, _isAutoMode ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
+            UpdateTelemetryHud();
+        }
+
+        private void HandleOfflineChatCommandAndTelemetry(string query)
+        {
+            string lower = query.ToLowerInvariant();
+
+            if (lower.Contains("수동") || lower.Contains("manual"))
+            {
+                SetAutoMode(false);
+                txtChatLog.AppendText("[ATC:LOCAL] MANUAL (0) 모드로 전환했습니다.\r\n");
+                return;
+            }
+
+            if (lower.Contains("자동") || lower.Contains("auto"))
+            {
+                SetAutoMode(true);
+                txtChatLog.AppendText("[ATC:LOCAL] AUTO (1) 강화학습 모드로 전환했습니다.\r\n");
+                return;
+            }
+
+            if (lower.Contains("안전") || lower.Contains("회피") || lower.Contains("거리") || lower.Contains("safety") || lower.Contains("km"))
+            {
+                var m = Regex.Match(query, @"(\d+(?:\.\d+)?)");
+                if (m.Success && double.TryParse(m.Groups[1].Value, out double km))
+                {
+                    bool ok = _avoidanceEngine.TryUpdateParams(km, null, out string msg);
+                    txtChatLog.AppendText(ok
+                        ? $"[ATC:LOCAL] 안전 회피 반경을 {km:F1}km로 변경했습니다. ({msg})\r\n"
+                        : $"[ATC:LOCAL] 변경 실패: {msg}\r\n");
+                    return;
+                }
+            }
+
             var snap = _avoidanceEngine.GetSnapshot();
-            int nearbyCount = snap.NearbyAircraft.Count;
-            int alertCount = snap.CpaAlerts.Count;
             txtChatLog.AppendText(
-                $"[LOCAL_TELEMETRY] 모드={snap.Mode} ({snap.LastCommand.ActiveSource}), " +
-                $"위치=({snap.OwnLat:F4}, {snap.OwnLng:F4}), 주변={nearbyCount}기, CPA경보={alertCount}건\r\n");
+                $"[ATC:LOCAL] 모드={snap.Mode} ({snap.LastCommand.ActiveSource}, {snap.LastCommand.InferenceMs:F1}ms), " +
+                $"안전반경={snap.SafetyKm:F1}km, 위치=({snap.OwnLat:F4}, {snap.OwnLng:F4}), " +
+                $"주변={snap.NearbyAircraft.Count}기, CPA경보={snap.CpaAlerts.Count}건\r\n");
+
             foreach (var alert in snap.CpaAlerts.Take(3))
             {
                 string tag = alert.InterlockTriggered ? "CRITICAL" : "ADVISORY";
                 txtChatLog.AppendText(
-                    $"  - [{tag}] {alert.Callsign} ({alert.Icao24}) 거리={alert.CurrentDistKm:F1}km, CPA={alert.CpaDistKm:F1}km\r\n");
+                    $"  - [경보:{tag}] {alert.Callsign} ({alert.Icao24}) 거리={alert.CurrentDistKm:F1}km, CPA={alert.CpaDistKm:F1}km\r\n");
+            }
+
+            foreach (var f in snap.NearbyAircraft.Take(3))
+            {
+                txtChatLog.AppendText(
+                    $"  - [주변] {f.Callsign} ({f.icao24}) ({f.Latitude:F3}, {f.Longitude:F3}) HDG={f.TrueTrack:F0}° SPD={f.Velocity:F0}m/s\r\n");
             }
         }
 
