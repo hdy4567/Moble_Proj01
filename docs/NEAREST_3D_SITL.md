@@ -1,0 +1,213 @@
+# Nearest-K 3D view, dead reckoning and SITL ownship
+
+The Webots 3D view is the main screen. The WinForms G-map is a small minimap docked at the
+bottom-right of the Webots 3D view, like a game minimap. The own aircraft comes from ArduPilot SITL
+over MAVLink. The arrow keys remain only as a fallback when no SITL is connected.
+
+![Webots main view with the G-map minimap](img/e2e_webots_minimap.jpg)
+
+*End-to-end run: SITL drone (Mavic 2 PRO model) over the stock Webots Mavic world, the 8 nearest real
+OpenSky aircraft as jet silhouettes coloured by SYNTHETIC temperature, and the G-map minimap at the
+bottom-right.*
+
+```
+OpenSky (10 s) ──► DeadReckoning (100 ms) ──► RTree ──► NearestKSelector (K=5..10, hysteresis)
+                                                    │
+SITL ──MAVLink UDP 14550──► MavlinkOwnship ─────────┤
+                                                    ▼
+                     named shared memory "Moble_Proj01_NearestK" (seqlock)  +  GET :18080/aircraft/nearest
+                                                    │
+                                                    ▼
+                         Webots supervisor (Python) ──► pooled jets in the Mavic world
+```
+
+## 1. Dead reckoning (`Services/DeadReckoning.cs`)
+
+* Every 100 ms each aircraft is moved along a great circle from its last OpenSky fix
+  (`time_position`, otherwise `last_contact`) using its speed and track. Altitude follows the vertical rate.
+* When a new fix arrives, the shown position blends from the old prediction to the new track over
+  2 s. A jump of more than 5 km snaps instead. Fixes older than the current one are ignored.
+* An aircraft with no fix for 30 s is shown as STALE. After 90 s it is removed.
+* Markers and the RTree both use the predicted positions.
+
+## 2. Synthetic temperature (`Services/SyntheticTemperature.cs`, `sim3d/synth_temp.py`)
+
+The temperature is **fake** and is labelled `SYNTH` in every place it appears: the tooltip, the JSON
+`temp_label`, the shared-memory flag and the 3D colours. It is built from three parts:
+
+* the ISA temperature at the aircraft's altitude;
+* a per-aircraft hot spot of 20–60 °C, fixed by an FNV-1a hash of `icao24`;
+* ±0.5 °C noise that changes once per second.
+
+The C# and Python versions give the same value; a test checks this.
+
+## 3. Nearest-K (`Services/NearestKSelector.cs`, `NearestSharedMemory.cs`)
+
+* `MOBLE_NEAREST_K` sets K, from 5 to 10 (default 8).
+* The selector searches the RTree with an expanding box, then queries again at the distance of the
+  K-th aircraft.
+* Hysteresis: a newcomer replaces a member only if it is more than 15 % closer. Each aircraft keeps
+  a stable slot, so the 3D nodes are reused.
+* The results are written to the Windows named shared memory `Moble_Proj01_NearestK`
+  (header 128 B + 256 × 64 B records). A seqlock protects it: an odd sequence number means a write is
+  in progress. Python reads it with `mmap(tagname=...)` (`sim3d/shm_reader.py`).
+* The same data is served read-only as JSON at `GET http://127.0.0.1:18080/aircraft/nearest`,
+  schema `moble.nearest.v1`. `tracked` is the number of aircraft currently tracked.
+
+## 4. ArduPilot SITL ownship
+
+The app decodes `HEARTBEAT`, `GLOBAL_POSITION_INT`, `ATTITUDE`, `SCALED_PRESSURE` and
+`BATTERY_STATUS`/`SYS_STATUS` (MAVLink v1 and v2) on UDP `127.0.0.1:14550`. Override the address and
+port with `MOBLE_MAVLINK_BIND` and `MOBLE_MAVLINK_PORT`. The app sends `REQUEST_DATA_STREAM` on the
+first heartbeat. While SITL is connected, the arrow keys and RL movement are disabled. If the link is
+silent for 3 s, the app falls back to keyboard control.
+
+**Windows (tested):** runs the native ArduCopter SITL build (Cygwin). It downloads to
+`%LOCALAPPDATA%\Moble_Proj01\sitl`, outside the repository.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run_sitl_windows.ps1        # serial0 -> 14550 (app), serial1 -> 14551
+python scripts\sitl_fly_demo.py --radius 120 --alt 30 --speed 8               # GUIDED, arm, take-off, square
+```
+
+**WSL Ubuntu (scripts provided, not run here):** WSL needs a one-time install from an
+administrator PowerShell, followed by a reboot:
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+Then:
+
+```powershell
+wsl -d Ubuntu -- bash scripts/setup_wsl_sitl.sh      # builds ArduPilot into ~/ardupilot (not in this repo)
+powershell -ExecutionPolicy Bypass -File scripts\run_sitl_wsl.ps1
+```
+
+## 5. Webots 3D view (`webots/`, `sim3d/`)
+
+* **World:** `webots/worlds/moble_mavic.wbt` is the stock Webots `mavic_2_pro.wbt` (Apache-2.0). Its
+  Mavic 2 PRO is the own drone, moved to the SITL position by the supervisor.
+  `moble_mavic_bench.wbt` is the same world with an extra top camera, used for benchmarks.
+* **Jet model:** `sim3d/jet_model.py` builds the jets as a stealth-fighter silhouette (body, spine,
+  canted twin fins, canopy), in the same style as the G-map markers.
+* **Scale rule** (`sim3d/scaling.py`): positions are converted to ENU relative to the own aircraft,
+  then compressed:
+  * horizontal: `d' = 20·ln(1 + d / 1 km)`;
+  * vertical: `u' = 6·ln(1 + |u| / 500 m)`.
+
+  Aircraft 2–100 km away therefore appear at 22–92 m, and are kept above the trees (z ≥ 25 m).
+* **Colours** (`sim3d/colormap.py`, C# `ThermalColormap`): an HSV ramp from −40 °C (blue) to
+  80 °C (red), applied to the SYNTH temperature.
+
+Run it:
+
+```powershell
+# 3D only, deterministic synthetic traffic
+$env:MOBLE_WEBOTS_ARGS = "--k 10 --source synthetic:100"
+& "$env:LOCALAPPDATA\Programs\Webots\msys64\mingw64\bin\webots.exe" webots\worlds\moble_mavic.wbt
+# everything: SITL + fly demo + app (minimap) + Webots, evidence in bench_out\e2e
+powershell -ExecutionPolicy Bypass -File scripts\run_e2e.ps1 -Seconds 100 -K 8
+```
+
+Supervisor options:
+
+| Option | Effect |
+| --- | --- |
+| `--k N` or `--k all` | number of aircraft to draw |
+| `--source shm` (default) or `synthetic:N` | data source |
+| `--naive` | baseline with no optimizations |
+| `--free-cam` | leave the camera to the mouse instead of the chase camera |
+| `--bench S`, `--screenshot`, `--duration` | used by the scripts |
+
+The first load of the Mavic world downloads the stock PROTO assets (about 8 MB) into the Webots cache.
+If the progress stays on "Downloading assets", restart Webots: the files already downloaded stay in
+the cache.
+
+### Minimap (`Services/MinimapDocker.cs`)
+
+When a Webots window exists, the app window turns into a borderless 340×250 map. It is owned by the
+Webots window (`GWLP_HWNDPARENT`), so it stays above Webots and minimises with it without being globally
+TopMost. Every 250 ms it moves to the bottom-right of the largest visible Webots child window, which is
+the 3D view.
+
+The minimap draws:
+
+* a ±35° forward wedge;
+* thermal-coloured rings around the nearest-K aircraft.
+
+Double-click the minimap to switch to the full window and back. `MOBLE_MINIMAP=0` turns the minimap off,
+and `MOBLE_MINIMAP_SIZE=WxH` changes its size.
+
+### Resource-saving techniques (game style)
+
+| Technique | Where |
+| --- | --- |
+| Object pooling: K jet nodes are imported once and reused through the C# slots | supervisor `PoolNode` |
+| LOD: NEAR full jet below 40 m, MID flat silhouette, HIDDEN parked beyond 95 m (±4 m hysteresis) | `render_logic.lod_for` |
+| MID billboard: the far silhouette is tilted toward the camera, so it is not seen edge-on | `render_logic.billboard_tilt` |
+| Draw distance: fog 450 m plus far clip plane 2000 m | supervisor `DRAW_DIST`, `FAR_CLIP` |
+| Time slicing: NEAR every step, MID every 2nd, HIDDEN every 8th | `UPDATE_PERIOD` |
+| Dirty flags: a field is written only when its value changed past an epsilon | `_changed` |
+| Render-side interpolation: velocity extrapolation with exponential smoothing (τ 0.25 s), fed by 10 Hz data | `RenderPlanner.plan` |
+| Fade-in over 0.4 s, so newcomers do not pop in | `FADE_S` |
+| Kinematic Pose nodes only: no Solid, physics or bounding object for the jets | `jet_model.aircraft_node` |
+| Shadows off; forest density reduced from 0.01 to 0.003 (content budget) | supervisor scene setup |
+| Minimap: the colour-matrix filter is skipped and the map repaints at 5 Hz | `KuzmoMapControl.FilterEnabled` |
+
+## 6. Measurements
+
+Produced by `scripts\bench_webots.ps1 -AllCount 88 -Seconds 20 -Repeat 2` on `moble_mavic_bench.wbt`,
+run on this development PC on 2026-12-08. Each figure is the mean of 2 runs; the raw lines are in
+`bench_out\webots_bench.jsonl`.
+
+How the runs were set up:
+
+* **Traffic:** deterministic synthetic traffic. "All" = 88 aircraft, the `tracked` count of the
+  OpenSky box in the e2e run on the same day.
+* **Mode:** Webots `--mode=fast`, so FPS = simulation steps per second (render included). Each run
+  measures 20 s after a 5 s warm-up.
+* **CPU:** the controller plus `webots-bin`, as a percentage of one core. On this 8-core machine,
+  100 % equals one full core.
+* **RAM:** peak RSS of the controller plus `webots-bin`.
+* **Naive:** every technique is off: re-import all nodes on every data update, full jets, no
+  LOD/time slicing/dirty flags, shadows on, full forest, no fog draw distance.
+
+| K | Mode | FPS | CPU (% of one core) | RAM (MB) | Field writes in 20 s | Writes skipped (dirty / slice) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 5 | naive | 7.7 | 70.5 | 3142 | 5 163 | 0 / 0 |
+| 5 | optimized | **47.3** | **22.4** | 3126 | 3 273 | 17 078 / 1 693 |
+| 10 | naive | 4.7 | 86.4 | 2937 | 6 050 | 0 / 0 |
+| 10 | optimized | **46.5** | **23.4** | 3124 | 5 791 | 28 804 / 4 461 |
+| 88 (all) | naive | 0.5 | 105.9 | n/a¹ | 5 940 | 0 / 0 |
+| 88 (all) | optimized | **40.2** | **32.7** | 3182 | 16 445 | 161 152 / 48 070 |
+
+¹ Below 1 step/s the 20-step RSS sampler never fired.
+
+What the numbers show:
+
+* Optimized vs naive is ×6 FPS at K=5, ×10 at K=10 and ×80 with all 88 aircraft.
+* CPU drops by about two thirds.
+* RAM stays about the same, because it is dominated by the stock world's textures, which both modes
+  load.
+* With all aircraft, LOD hides those beyond the draw distance: at most 69 of 88 were drawn at once.
+* Nearest-K (5–10) plus the techniques stays near 47 FPS.
+
+## 7. Tests
+
+```powershell
+dotnet test tests\Moble_Proj01.Tests\Moble_Proj01.Tests.csproj
+python -m pytest tests -q
+```
+
+The tests cover:
+
+* dead reckoning;
+* synthetic temperature, checked against reference values shared by C# and Python;
+* nearest-K selection and hysteresis;
+* shared memory, including a Python cross-read and the half-written-block case;
+* MAVLink frames, checked against pymavlink reference bytes;
+* the thermal colormap and the minimap dock position;
+* the scale rule, LOD, pooling, dirty flags, time slicing, fade-in and interpolation;
+* the billboard tilt;
+* the jet model's VRML validity.
