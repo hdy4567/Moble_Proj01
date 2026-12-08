@@ -11,8 +11,9 @@ WorldInfo {
   FPS 30
 }
 DEF VIEW Viewpoint {
-  orientation 0 1 0 0.55
-  position -75 0 48
+  orientation 0 1 0 0.95
+  position -70 0 105
+  fieldOfView 1.2
   near 0.5
   far 240
   follow "own_drone"
@@ -103,14 +104,5 @@ DEF SUPERVISOR Robot {
   controller "nearest_supervisor"
   controllerArgs [ ]
   supervisor TRUE
-  children [
-    DEF TOPCAM Camera {
-      name "topcam"
-      fieldOfView 1.6
-      width 640
-      height 480
-      near 1
-      far 400
-    }
-  ]
+  children [ ]
 }

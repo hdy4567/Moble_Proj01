@@ -84,6 +84,10 @@ class RenderPlanner:
     slots: List[SlotState] = field(default_factory=list)
     step_index: int = 0
     stats: Dict[str, int] = field(default_factory=lambda: {"updates": 0, "skipped_clean": 0, "skipped_slice": 0})
+    # where the own drone is on the 3D map (aircraft bubble is centred on it) and the lowest aircraft altitude
+    # (keeps jets above trees/buildings of the stock Webots world)
+    origin: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    z_floor: Optional[float] = None
 
     def __post_init__(self) -> None:
         self.slots = [SlotState() for _ in range(self.pool_size)]
@@ -149,8 +153,12 @@ class RenderPlanner:
             else:
                 k = 1.0 - math.exp(-dt / SMOOTH_TAU_S)
                 s.shown_enu = tuple(c + (t - c) * k for c, t in zip(s.shown_enu, target))
-            world = scaling.compress(*s.shown_enu)
-            dist_world = math.hypot(world[0], world[1])
+            rel = scaling.compress(*s.shown_enu)
+            dist_world = math.hypot(rel[0], rel[1])
+            wz = rel[2] + self.origin[2]
+            if self.z_floor is not None:
+                wz = max(wz, self.z_floor)
+            world = (rel[0] + self.origin[0], rel[1] + self.origin[1], wz)
 
             if self.optimized:
                 s.lod = lod_for(dist_world, s.lod)
@@ -189,6 +197,25 @@ class RenderPlanner:
             s.w_alpha = value
         self.stats["updates"] += 1
         out.append(Update(i, kind, value))
+
+
+def billboard_tilt(pos, yaw: float, eye, max_deg: float = 80.0) -> list:
+    """Axis-angle rotation (in the jet's yawed frame) that tilts the flat MID silhouette's top (+z) toward
+    the camera at `eye`, keeping the nose roughly on the heading. Without it, far jets near the horizon are
+    seen edge-on and vanish into slivers. The tilt is capped at `max_deg`."""
+    dx, dy, dz = eye[0] - pos[0], eye[1] - pos[1], eye[2] - pos[2]
+    c, s = math.cos(-yaw), math.sin(-yaw)
+    lx, ly, lz = c * dx - s * dy, s * dx + c * dy, dz  # camera direction in the jet's local frame
+    n = math.sqrt(lx * lx + ly * ly + lz * lz)
+    if n < 1e-9:
+        return [0.0, 0.0, 1.0, 0.0]
+    lx, ly, lz = lx / n, ly / n, lz / n
+    ax, ay = -ly, lx  # axis = z x d
+    an = math.hypot(ax, ay)
+    if an < 1e-9:  # camera straight above (no tilt) or straight below (flip is not wanted either)
+        return [0.0, 0.0, 1.0, 0.0]
+    angle = min(math.acos(max(-1.0, min(1.0, lz))), math.radians(max_deg))
+    return [ax / an, ay / an, 0.0, angle]
 
 
 def _changed(s: SlotState, kind: str, value) -> bool:

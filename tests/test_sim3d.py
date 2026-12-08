@@ -199,3 +199,50 @@ def test_synthetic_traffic_stable_slots_and_k():
     sa = {x.icao24: x.slot for x in a.aircraft}
     assert all(sa[x.icao24] == x.slot for x in b.aircraft if x.icao24 in sa)
     assert all(x.flags & FLAG_SYNTH for x in a.aircraft)
+
+
+def _rotate(axis_angle, v):
+    """Rodrigues rotation of v by a Webots axis-angle."""
+    x, y, z, a = axis_angle
+    c, s = math.cos(a), math.sin(a)
+    dot = x * v[0] + y * v[1] + z * v[2]
+    cross = (y * v[2] - z * v[1], z * v[0] - x * v[2], x * v[1] - y * v[0])
+    return tuple(v[i] * c + cross[i] * s + (x, y, z)[i] * dot * (1 - c) for i in range(3))
+
+
+def test_billboard_tilt_points_top_face_at_camera():
+    pos, yaw = (50.0, 20.0, 40.0), 0.7
+    eye = (0.0, 0.0, 31.0)  # camera below and behind: the edge-on case
+    r = rl.billboard_tilt(pos, yaw, eye)
+    up_local = _rotate(r, (0.0, 0.0, 1.0))
+    c, s = math.cos(yaw), math.sin(yaw)
+    up_world = (c * up_local[0] - s * up_local[1], s * up_local[0] + c * up_local[1], up_local[2])
+    d = [e - p for e, p in zip(eye, pos)]
+    n = math.sqrt(sum(x * x for x in d))
+    cos_to_eye = sum(u * x / n for u, x in zip(up_world, d))
+    assert cos_to_eye > math.cos(math.radians(80.0)) - 1e-6  # within the 80 degree cap
+    assert r[3] <= math.radians(80.0) + 1e-9
+    assert rl.billboard_tilt(pos, yaw, (50.0, 20.0, 90.0))[3] == 0.0  # straight above: no tilt
+
+
+def test_planner_origin_and_floor():
+    p = rl.RenderPlanner(pool_size=1, optimized=True, origin=(10.0, -5.0, 30.0), z_floor=25.0)
+    own = Own(37.5, 127.0, 100.0, 0.0, 0.0, 1)
+    ac = Aircraft("abc123", "T1", 37.5, 127.0, 0.0, 90.0, 0.0, 0.0, 15.0, 0.0, 0, FLAG_SYNTH)  # same spot, ground
+    p.ingest(Snapshot(1, 1, 1, time.time(), own, [ac]), time.time())
+    ups = {u.kind: u.value for u in p.plan(time.time(), 0.032)}
+    x, y, z = ups["pos"]
+    assert abs(x - 10.0) < 1e-6 and abs(y + 5.0) < 1e-6 and z >= 25.0
+
+
+def test_jet_model_is_valid_webots_vrml():
+    from sim3d import jet_model
+    node = jet_model.aircraft_node(3, rl.PARK)
+    assert "solid" not in node  # Webots' IndexedFaceSet has no `solid` field
+    assert "DEF AC3 Pose" in node and "DEF AC3_APP" in node
+    pts = jet_model.outline()
+    area = 0.5 * sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+                     for i in range(len(pts)))
+    assert area > 0  # counter-clockwise seen from above -> top face visible
+    fin = jet_model._ifs(*jet_model.fin(+1), True, solid=False)
+    assert "0 1 2 3 -1 3 2 1 0 -1" in fin  # thin plate emitted in both windings

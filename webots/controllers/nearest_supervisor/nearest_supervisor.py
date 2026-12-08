@@ -37,6 +37,7 @@ from sim3d.shm_reader import NearestSource  # noqa: E402
 from sim3d.synthetic import SyntheticTraffic  # noqa: E402
 from sim3d.colormap import temp_to_rgb  # noqa: E402
 from sim3d import scaling  # noqa: E402
+from sim3d import jet_model  # noqa: E402
 
 try:
     import psutil  # optional, only for --bench
@@ -44,23 +45,32 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 
-def aircraft_node(i: int, detail: bool = True) -> str:
-    """One pooled aircraft: NEAR = detailed (6 shapes), MID = one low-poly box. Kinematic Pose only (no Solid,
-    no physics, no boundingObject). Nose points along +x."""
-    app = f"DEF AC{i}_APP PBRAppearance {{ baseColor 0.5 0.5 0.5 emissiveColor 0.5 0.5 0.5 emissiveIntensity 1 roughness 1 metalness 0 }}"
-    use = f"USE AC{i}_APP"
-    sub = 24 if detail else 12
-    near = (
-        f"Pose {{ children [ "
-        f"Pose {{ rotation 0 1 0 1.5708 children [ Shape {{ appearance {app} geometry Cylinder {{ height 6 radius 0.4 subdivision {sub} }} }} ] }} "
-        f"Pose {{ translation 3 0 0 children [ Shape {{ appearance {use} geometry Sphere {{ radius 0.4 subdivision 3 }} }} ] }} "
-        f"Pose {{ translation 0.3 0 0 children [ Shape {{ appearance {use} geometry Box {{ size 1.6 7.5 0.12 }} }} ] }} "
-        f"Pose {{ translation -2.6 0 0.1 children [ Shape {{ appearance {use} geometry Box {{ size 0.8 2.6 0.08 }} }} ] }} "
-        f"Pose {{ translation -2.6 0 0.7 children [ Shape {{ appearance {use} geometry Box {{ size 0.9 0.1 1.2 }} }} ] }} "
-        f"] }}"
-    )
-    mid = f"Pose {{ translation {PARK[0]} {PARK[1]} {PARK[2]} children [ Shape {{ appearance {use} castShadows FALSE geometry Box {{ size 6 6 0.8 }} }} ] }}"
-    return f"DEF AC{i} Pose {{ translation {PARK[0]} {PARK[1]} {PARK[2]} children [ {near} {mid} ] }}"
+def aircraft_node(i: int) -> str:
+    """Pooled jet in the style of the G-map marker (sim3d/jet_model.py). Kinematic Pose only: no Solid, no physics,
+    no boundingObject."""
+    return jet_model.aircraft_node(i, PARK)
+
+
+MAP_HALF = 180.0       # the stock Mavic floor is 400 m x 400 m
+AIRCRAFT_MIN_Z = 25.0  # jets stay above the stock trees (max 12 m) and buildings
+SYNTH_HOVER_M = 30.0   # synthetic source: own drone hovers this high above its home
+CHASE_BACK, CHASE_UP, CHASE_PITCH, CHASE_TAU = 3.0, 0.5, -0.10, 0.4  # chase camera (m, m, rad, s)
+DRAW_DIST = 450.0    # fog visibility range = draw distance (trees, roads and jets fade out by here)
+FAR_CLIP = 2000.0    # far clip plane: past the fog only the floor quad is left; hides the cubemap's grey bottom
+
+
+def _wrap(a: float) -> float:
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def _yaw_pitch_axis_angle(yaw: float, pitch: float) -> list:
+    """Viewpoint orientation (ENU, camera looks along +x): yaw about world z, then pitch about the local y
+    (positive = nose down). Returned as a Webots axis-angle rotation."""
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    w, x, y, z = cy * cp, -sy * sp, cy * sp, sy * cp  # q = qz(yaw) * qy(pitch)
+    s = math.sqrt(max(1e-12, 1 - w * w))
+    return [x / s, y / s, z / s, 2 * math.acos(max(-1.0, min(1.0, w)))] if s > 1e-6 else [0, 0, 1, 0]
 
 
 class PoolNode:
@@ -75,18 +85,23 @@ class PoolNode:
         self.rot = self.node.getField("rotation")
         app = sup.getFromDef(f"AC{i}.AC{i}_APP")
         if app is None:  # nested DEF lookup not supported: walk to the first Shape
-            first = ch.getMFNode(0).getField("children").getMFNode(0).getField("children").getMFNode(0)
+            first = ch.getMFNode(0).getField("children").getMFNode(0)  # NEAR group -> first Shape (body)
             app = first.getField("appearance").getSFNode()
         self.base = app.getField("baseColor")
         self.emis = app.getField("emissiveColor")
         self.alpha = app.getField("transparency")
+        self.mid_rot = ch.getMFNode(1).getField("rotation")
         self.lod = None
+        self.pos = None
+        self.yaw = 0.0
 
     def apply(self, u: rl.Update) -> None:
         if u.kind == "pos":
+            self.pos = tuple(u.value)
             self.trans.setSFVec3f(list(u.value))
         elif u.kind == "rot":
-            self.rot.setSFRotation([0, 0, 1, float(u.value)])
+            self.yaw = float(u.value)
+            self.rot.setSFRotation([0, 0, 1, self.yaw])
         elif u.kind == "color":
             c = list(u.value)
             self.base.setSFColor(c)
@@ -113,6 +128,7 @@ def parse_args(argv):
     p.add_argument("--capture", default="")
     p.add_argument("--capture-every", type=int, default=30)
     p.add_argument("--screenshot", default="", help="save main view (+ _topcam) PNG at the end of --bench")
+    p.add_argument("--free-cam", action="store_true", help="do not drive the chase camera (mouse-controlled view)")
     p.add_argument("--duration", type=float, default=0.0, help="quit after N seconds (non-bench runs)")
     return p.parse_args(argv)
 
@@ -141,29 +157,51 @@ def main():
     root_children = sup.getRoot().getField("children")
 
     # --- scene-level techniques ---
+    # Works with the stock-based Mavic world and the minimal grey world; every DEF is optional.
     sun = sup.getFromDef("SUN")
     fog = sup.getFromDef("FOG")
     view = sup.getFromDef("VIEW")
-    sun.getField("castShadows").setSFBool(not optimized)            # shadows off (optimized)
-    fog.getField("visibilityRange").setSFFloat(230.0 if optimized else 5000.0)  # fog / draw distance
-    view.getField("far").setSFFloat(240.0 if optimized else 0.0)    # far clip (0 = infinite)
-    if args.capture:
-        fog.getField("visibilityRange").setSFFloat(5000.0)  # keep colours unwashed for OpenCV ground truth
+    forest = sup.getFromDef("FOREST")
+    if sun is not None and sun.getField("castShadows") is not None:
+        sun.getField("castShadows").setSFBool(not optimized)                 # shadows off (optimized)
+    if fog is not None:
+        fog.getField("visibilityRange").setSFFloat(DRAW_DIST if optimized else 5000.0)  # fog = draw distance
+        if args.capture:
+            fog.getField("visibilityRange").setSFFloat(5000.0)  # unwashed colours for OpenCV ground truth
+    if view is not None:
+        view.getField("far").setSFFloat(FAR_CLIP if optimized else 0.0)  # far clip plane (0 = infinite)
+    if forest is not None and optimized:
+        # content budget: the stock world plants ~1500 cherry trees (density 0.01); 0.003 keeps the look
+        # and cuts the tree draw calls by ~70 % (the PROTO regenerates once, at start-up only)
+        forest.getField("density").setSFFloat(0.003)
 
-    cam = sup.getDevice("topcam")
-    cam.enable(dt_ms)  # renders every step: gives a measurable render load
+    # The top camera only exists in nearest_k_bench.wbt (bench / OpenCV capture). The main world has no camera,
+    # so there is no camera overlay over the main 3D view and no extra render pass.
+    cam = sup.getDevice("topcam") if (args.bench or args.capture) else None
+    if cam is not None:
+        cam.enable(dt_ms)  # renders every step: measurable render load / OpenCV frames
+    elif args.capture:
+        raise RuntimeError("--capture needs webots/worlds/nearest_k_bench.wbt (has the top camera)")
 
     own_node = sup.getFromDef("OWN")
     own_rot = own_node.getField("rotation")
+    own_trans = own_node.getField("translation")
+    home = None          # first own fix = map origin (SITL home)
+    own_world = (0.0, 0.0, 0.1)
+    own_yaw = None
+    cam_pos = None
+    cam_yaw = None
+    view_pos = view.getField("position") if view is not None else None
+    view_rot = view.getField("orientation") if view is not None else None
 
     pool: list = []
     if optimized:
         # object pooling: import K nodes ONCE
         for i in range(k):
-            root_children.importMFNodeFromString(-1, aircraft_node(i, detail=True))
+            root_children.importMFNodeFromString(-1, aircraft_node(i))
         pool = [PoolNode(sup, i) for i in range(k)]
 
-    planner = RenderPlanner(pool_size=k, optimized=optimized)
+    planner = RenderPlanner(pool_size=k, optimized=optimized, z_floor=AIRCRAFT_MIN_Z)
     last_read = 0.0
     read_period = 0.1  # data side at 10 Hz like the C# writer
     naive_nodes: dict = {}
@@ -193,19 +231,42 @@ def main():
             snap = read()
             if snap is not None:
                 planner.ingest(snap, now)
-                # own drone attitude (heading) from the shared block
-                own_rot.setSFRotation([0, 0, 1, scaling.yaw_from_track(snap.own.heading_deg)])
+                # own drone: real-scale position over the map relative to the first fix (SITL home), clamped to the map
+                o = snap.own
+                if home is None or (o.lat == 0 and o.lng == 0):
+                    # SITL: the first fix is on the ground. Synthetic own ship has no take-off: show it hovering.
+                    home = (o.lat, o.lng, o.alt_m - (SYNTH_HOVER_M if source_name.startswith("synthetic") else 0.0))
+                e, n, u = scaling.enu(home[0], home[1], home[2], o.lat, o.lng, o.alt_m)
+                own_world = (max(-MAP_HALF, min(MAP_HALF, e)), max(-MAP_HALF, min(MAP_HALF, n)), max(0.1, u + 0.1))
+                own_yaw = scaling.yaw_from_track(o.heading_deg)
+                planner.origin = (own_world[0], own_world[1], own_world[2])
                 if not optimized:
                     # naive baseline: delete and re-import every aircraft node on every data update
-                    for node in naive_nodes.values():
-                        node.remove()
+                    for pn in naive_nodes.values():
+                        pn.node.remove()
                     naive_nodes.clear()
                     for i, s in enumerate(planner.slots):
                         if s.icao24 is None:
                             continue
-                        root_children.importMFNodeFromString(-1, aircraft_node(i, detail=True))
+                        root_children.importMFNodeFromString(-1, aircraft_node(i))
                         naive_nodes[i] = PoolNode(sup, i)
-                        naive_nodes[i].node  # noqa: B018
+
+        if own_yaw is not None:
+            # teleport the stock Mavic (it has physics; resetPhysics stops gravity from accumulating)
+            own_trans.setSFVec3f(list(own_world))
+            own_rot.setSFRotation([0, 0, 1, own_yaw])
+            own_node.resetPhysics()
+            if view is not None and not args.free_cam:
+                # chase camera (Viewpoint.follow does not track supervisor teleports): behind the heading,
+                # slightly above, looking a little upward so the aircraft overhead stay in frame. Smoothed.
+                a = 1.0 - math.exp(-(dt_ms / 1000.0) / CHASE_TAU)
+                cyaw = own_yaw if cam_yaw is None else cam_yaw + a * _wrap(own_yaw - cam_yaw)
+                want = (own_world[0] - CHASE_BACK * math.cos(cyaw), own_world[1] - CHASE_BACK * math.sin(cyaw),
+                        own_world[2] + CHASE_UP)
+                cam_pos = want if cam_pos is None else tuple(c + a * (w - c) for c, w in zip(cam_pos, want))
+                cam_yaw = cyaw
+                view_pos.setSFVec3f(list(cam_pos))
+                view_rot.setSFRotation(_yaw_pitch_axis_angle(cam_yaw, CHASE_PITCH))
 
         updates = planner.plan(now, dt_ms / 1000.0)
         target = pool if optimized else naive_nodes
@@ -213,6 +274,15 @@ def main():
             node = target[u.slot] if optimized else target.get(u.slot)
             if node is not None:
                 node.apply(u)
+
+        if optimized and planner.step_index % rl.UPDATE_PERIOD[MID] == 0:
+            # MID LOD billboard: far jets sit near the horizon and would be seen edge-on as slivers; tilt the
+            # flat silhouette's top toward the camera (heading kept). Same time slice as the other MID updates.
+            eye = cam_pos if cam_pos is not None else (tuple(view_pos.getSFVec3f()) if view_pos else None)
+            if eye is not None:
+                for pn in pool:
+                    if pn.lod == MID and pn.pos is not None:
+                        pn.mid_rot.setSFRotation(rl.billboard_tilt(pn.pos, pn.yaw, eye))
 
         drawn = sum(1 for s in planner.slots if s.icao24 is not None and s.lod != HIDDEN)
         max_drawn = max(max_drawn, drawn)
@@ -224,8 +294,14 @@ def main():
         if args.duration and time.perf_counter() - t_start >= args.duration:
             if args.screenshot:
                 sup.exportImage(args.screenshot, 90)
-                cam.saveImage(args.screenshot.replace(".png", "_topcam.png"), 90)
                 sup.step(dt_ms)
+            if os.environ.get("MOBLE_DEBUG_OUT"):
+                with open(os.environ["MOBLE_DEBUG_OUT"], "w", encoding="utf-8") as f:
+                    json.dump({"own_world": own_world, "own_yaw": own_yaw, "own_actual": own_trans.getSFVec3f(),
+                               "home": home, "drawn": drawn, "max_drawn": max_drawn, "steps": planner.step_index,
+                               "slots": [(s.icao24, s.lod) for s in planner.slots][:10],
+                               "ac0": pool[0].trans.getSFVec3f() if pool else None,
+                               "view": view.getField("position").getSFVec3f() if view else None}, f)
             print(f"DONE source={getattr(read, '__self__', None).__class__.__name__} steps={planner.step_index} "
                   f"drawn={drawn} max_drawn={max_drawn}", flush=True)
             sup.simulationQuit(0)
@@ -265,7 +341,8 @@ def main():
                     print("BENCH", json.dumps(result), flush=True)
                     if args.screenshot:
                         sup.exportImage(args.screenshot, 90)  # main 3D view
-                        cam.saveImage(args.screenshot.replace(".png", "_topcam.png"), 90)
+                        if cam is not None:
+                            cam.saveImage(args.screenshot.replace(".png", "_topcam.png"), 90)
                         sup.step(dt_ms)
                     sup.simulationQuit(0)
                     break
