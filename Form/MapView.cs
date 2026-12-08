@@ -361,7 +361,7 @@ namespace Moble_Proj01.Form
             ClientSize = MinimapSize;
             gMapControl1.Bounds = new Rectangle(0, 0, MinimapSize.Width, MinimapSize.Height);
             gMapControl1.Zoom = MinimapZoom;
-            if (gMapControl1 is KuzmoMapControl k) k.FilterEnabled = false;
+            // 미니맵도 원래 Kuzmo 필터(색상반전+딥블루) 디자인 유지 — 340x250 @5Hz라 비용 미미
             MinimapDocker.SetOwner(Handle, _webotsHwnd); // Webots 창 위에 붙어 다님 (전역 TopMost 아님)
         }
 
