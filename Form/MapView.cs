@@ -106,6 +106,29 @@ namespace Moble_Proj01.Form
         private Label lblHudSitl = null!;
         private Label lblHudNearest = null!;
 
+        // 미니맵 모드: Webots 3D 화면이 메인, 이 G-map 폼은 Webots 3D 뷰 오른쪽 아래에 붙는 보조 미니맵
+        private System.Windows.Forms.Timer? _minimapTimer;
+        private IntPtr _webotsHwnd = IntPtr.Zero;
+        private int _minimapRefind;
+        private bool _minimapMode;
+        private bool _minimapSuspended;   // 미니맵 더블클릭 → 전체 창으로 잠시 복귀
+        private Rectangle _savedBounds;
+        private Rectangle _savedMapBounds;
+        private FormBorderStyle _savedBorder;
+        private double _savedZoom;
+        private readonly List<(System.Windows.Forms.Control C, bool Visible)> _savedVisibility = new();
+        private int _tickCount;
+        private static readonly bool MinimapEnabled = Environment.GetEnvironmentVariable("MOBLE_MINIMAP") != "0";
+        private static readonly Size MinimapSize = ParseSize(Environment.GetEnvironmentVariable("MOBLE_MINIMAP_SIZE"), new Size(340, 250));
+        private const int MinimapMargin = 12;
+        private const double MinimapZoom = 9;
+
+        private static Size ParseSize(string? s, Size fallback)
+        {
+            var p = s?.Split('x', 'X');
+            return p != null && p.Length == 2 && int.TryParse(p[0], out int w) && int.TryParse(p[1], out int h) ? new Size(w, h) : fallback;
+        }
+
         private static int ReadIntEnv(string name, int fallback)
             => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : fallback;
 
@@ -283,7 +306,93 @@ namespace Moble_Proj01.Form
             PublishNearest(now);
 
             UpdateTelemetryHud();
-            gMapControl1.Invalidate();
+            // 미니맵 모드는 화면 갱신 5Hz (데이터/공유메모리는 계속 10Hz)
+            if (!_minimapMode || (++_tickCount % 2) == 0)
+                gMapControl1.Invalidate();
+        }
+
+        /// <summary>250ms 마다 Webots 창을 찾아 미니맵 모드 진입/위치 추적/해제.</summary>
+        private void MinimapTick()
+        {
+            if (IsDisposed) return;
+            // re-find when the held window is gone/hidden, and every ~2 s anyway (the loading dialog may have been
+            // the biggest window when we first looked); re-own the minimap if the Webots window changed
+            if (!MinimapDocker.IsUsable(_webotsHwnd) || ++_minimapRefind % 8 == 0)
+            {
+                var h = MinimapDocker.FindWebotsWindow();
+                if (h != _webotsHwnd)
+                {
+                    _webotsHwnd = h;
+                    if (_minimapMode && h != IntPtr.Zero) MinimapDocker.SetOwner(Handle, h);
+                }
+            }
+
+            bool want = MinimapEnabled && !_minimapSuspended && _webotsHwnd != IntPtr.Zero;
+            if (want && !_minimapMode) EnterMinimapMode();
+            else if (!want && _minimapMode) ExitMinimapMode();
+
+            if (!_minimapMode) return;
+            if (MinimapDocker.IsMinimized(_webotsHwnd))
+            {
+                if (Visible) Hide();
+                return;
+            }
+            if (!Visible) Show();
+            var view = MinimapDocker.Find3DViewRect(_webotsHwnd);
+            var pos = MinimapDocker.DockPosition(view, Size, MinimapMargin);
+            if (Location != pos) Location = pos;
+        }
+
+        private void EnterMinimapMode()
+        {
+            _minimapMode = true;
+            _savedBounds = Bounds;
+            _savedBorder = FormBorderStyle;
+            _savedMapBounds = gMapControl1.Bounds;
+            _savedZoom = gMapControl1.Zoom;
+            _savedVisibility.Clear();
+            foreach (System.Windows.Forms.Control c in Controls)
+            {
+                if (c == gMapControl1) continue;
+                _savedVisibility.Add((c, c.Visible));
+                c.Visible = false; // HUD/챗봇/버튼은 메인(Webots) 쪽으로 — 미니맵엔 지도만
+            }
+            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = MinimapSize;
+            gMapControl1.Bounds = new Rectangle(0, 0, MinimapSize.Width, MinimapSize.Height);
+            gMapControl1.Zoom = MinimapZoom;
+            if (gMapControl1 is KuzmoMapControl k) k.FilterEnabled = false;
+            MinimapDocker.SetOwner(Handle, _webotsHwnd); // Webots 창 위에 붙어 다님 (전역 TopMost 아님)
+        }
+
+        private void ExitMinimapMode()
+        {
+            _minimapMode = false;
+            MinimapDocker.SetOwner(Handle, IntPtr.Zero);
+            FormBorderStyle = _savedBorder;
+            Bounds = _savedBounds;
+            gMapControl1.Bounds = _savedMapBounds;
+            gMapControl1.Zoom = _savedZoom;
+            if (gMapControl1 is KuzmoMapControl k) k.FilterEnabled = true;
+            foreach (var (c, v) in _savedVisibility) c.Visible = v;
+            _savedVisibility.Clear();
+            if (!Visible) Show();
+        }
+
+        /// <summary>미니맵에 Nearest-K(열화상 색 링) + 3D 추적 카메라 시야 부채꼴 표시.</summary>
+        private void DrawNearestOverlay(Graphics g, float cx, float cy)
+        {
+            // 3D chase camera looks along the own heading → forward wedge ±35°
+            float r = Math.Min(gMapControl1.Width, gMapControl1.Height) * 0.45f;
+            using (var wedge = new SolidBrush(Color.FromArgb(40, 255, 255, 255)))
+                g.FillPie(wedge, cx - r, cy - r, 2 * r, 2 * r, mainTrack - 90f - 35f, 70f);
+
+            foreach (var e in _lastNearest)
+            {
+                GPoint p = gMapControl1.FromLatLngToLocal(new PointLatLng(e.Flight.Latitude, e.Flight.Longitude));
+                using var pen = new Pen(ThermalColormap.FromTemp(e.Flight.SynthTempC), 2.5f);
+                g.DrawEllipse(pen, p.X - 11, p.Y - 11, 22, 22);
+            }
         }
 
         private void SyncMarkers()
@@ -342,7 +451,7 @@ namespace Moble_Proj01.Form
                 id => dict.TryGetValue(id, out var f) ? f : null);
             var own = CurrentOwnshipFrame();
             try { _nearestShm?.Write(own, _lastNearest, _nearestSelector.K, now); } catch { }
-            _nearestPayload = NearestPayload.Build(own, _lastNearest, _nearestSelector.K, now);
+            _nearestPayload = NearestPayload.Build(own, _lastNearest, _nearestSelector.K, now, dict.Count);
         }
 
         /// <summary>SITL 연결 시 자기 기체 = SITL 위치/방위. 끊기면 방향키 모드로 자동 복귀.</summary>
@@ -504,6 +613,18 @@ namespace Moble_Proj01.Form
             _drTimer = new System.Windows.Forms.Timer { Interval = DeadReckoningIntervalMs };
             _drTimer.Tick += (s, ev) => DeadReckoningTick();
             _drTimer.Start();
+
+            // Webots(메인 3D) 가 뜨면 이 폼은 오른쪽 아래 미니맵으로 자동 전환. 더블클릭 = 전체창 ↔ 미니맵 토글
+            _minimapTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            _minimapTimer.Tick += (s, ev) => MinimapTick();
+            _minimapTimer.Start();
+            gMapControl1.MouseDoubleClick += (s, me) =>
+            {
+                if (_minimapMode) _minimapSuspended = true;
+                else if (_webotsHwnd != IntPtr.Zero) _minimapSuspended = false;
+                MinimapTick();
+            };
+            this.FormClosing += (s, ev) => _minimapTimer?.Stop();
             UpdateTelemetryHud();
 
             // 전투기 배경 누끼따기 (흰색 배경 제거), 
@@ -545,6 +666,8 @@ namespace Moble_Proj01.Form
                 GPoint p1 = gMapControl1.FromLatLngToLocal(mainPos);
                 GPoint p2 = gMapControl1.FromLatLngToLocal(offsetPos);
                 float pixelRange = (float)Math.Abs(p2.X - p1.X);
+
+                DrawNearestOverlay(pe.Graphics, flight_x, flight_y);
 
                 pe.Graphics.TranslateTransform(flight_x, flight_y); // 중심축
 
@@ -1349,9 +1472,12 @@ namespace Moble_Proj01.Form
     // -------------------------------------------------------------
     public class KuzmoMapControl : GMapControl
     {
+        /// <summary>false = skip the full-frame ColorMatrix pass (minimap mode saves a bitmap alloc + filter per paint).</summary>
+        public bool FilterEnabled { get; set; } = true;
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (this.Width <= 0 || this.Height <= 0)
+            if (!FilterEnabled || this.Width <= 0 || this.Height <= 0)
             {
                 base.OnPaint(e);
                 return;

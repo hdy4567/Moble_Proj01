@@ -52,6 +52,26 @@ public class SyntheticTemperatureTests
         Assert.Equal(-17.5 + SyntheticTemperature.HotSpotC("beef01") + SyntheticTemperature.NoiseC("beef01", t), v, 9);
     }
 
+    [Theory]
+    [InlineData(-40, 0, 0, 255)]    // cold = blue (hue 240)
+    [InlineData(-100, 0, 0, 255)]   // clamped
+    [InlineData(20, 0, 255, 0)]     // middle = green (hue 120)
+    [InlineData(80, 255, 0, 0)]     // hot = red (hue 0)
+    [InlineData(50, 255, 255, 0)]   // hue 60 → yellow (same as sim3d/colormap.py)
+    [InlineData(65, 255, 128, 0)]   // hue 30 → orange
+    public void ThermalColormap_MatchesPythonRamp(double t, int r, int g, int b)
+    {
+        var c = ThermalColormap.FromTemp(t);
+        Assert.Equal((r, g, b), (c.R, c.G, c.B));
+    }
+
+    [Fact]
+    public void MinimapDock_BottomRightOfView()
+    {
+        var p = MinimapDocker.DockPosition(new System.Drawing.Rectangle(100, 50, 1200, 800), new System.Drawing.Size(340, 250), 12);
+        Assert.Equal(new System.Drawing.Point(100 + 1200 - 340 - 12, 50 + 800 - 250 - 12), p);
+    }
+
     [Fact]
     public void Tracker_FillsSynthTemp_FromPredictedAltitude()
     {

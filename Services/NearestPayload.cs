@@ -11,6 +11,8 @@ namespace Moble_Proj01.Services
         [JsonPropertyName("schema")] public string Schema { get; init; } = "moble.nearest.v1";
         [JsonPropertyName("timestamp_unix")] public double TimestampUnix { get; init; }
         [JsonPropertyName("k")] public int K { get; init; }
+        /// <summary>All aircraft currently tracked (the "all aircraft" case of the 3D benchmark).</summary>
+        [JsonPropertyName("tracked")] public int Tracked { get; init; }
         [JsonPropertyName("temperature_note")] public string TemperatureNote { get; init; } =
             "synth_temp_c is SYNTHETIC (fake) data: ISA(alt) + per-icao24 hot spot + noise. Not a measurement.";
         [JsonPropertyName("own")] public OwnJson Own { get; init; } = new();
@@ -48,11 +50,13 @@ namespace Moble_Proj01.Services
             [JsonPropertyName("temp_label")] public string TempLabel { get; init; } = SyntheticTemperature.Label;
         }
 
-        public static NearestPayload Build(OwnshipFrame own, IReadOnlyList<NearestEntry> entries, int k, double nowUnix)
+        public static NearestPayload Build(OwnshipFrame own, IReadOnlyList<NearestEntry> entries, int k, double nowUnix,
+                                           int tracked = 0)
             => new()
             {
                 TimestampUnix = nowUnix,
                 K = k,
+                Tracked = tracked,
                 Own = new OwnJson
                 {
                     Lat = own.Lat, Lng = own.Lng, AltM = own.AltM, HeadingDeg = own.HeadingDeg, SpeedMps = own.SpeedMps,
