@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$world = Join-Path $repo "webots\worlds\nearest_k.wbt"
+$world = Join-Path $repo "webots\worlds\moble_mavic_bench.wbt"
 $out = Join-Path $repo "bench_out"
 New-Item -ItemType Directory -Force (Join-Path $out "shots") | Out-Null
 $jsonl = Join-Path $out "webots_bench.jsonl"
@@ -27,7 +27,10 @@ foreach ($r in 1..$Repeat) {
         $naive = if ($c.Mode -eq "naive") { "--naive" } else { "" }
         $env:MOBLE_WEBOTS_ARGS = "--k $($c.K) --source synthetic:$AllCount $naive --bench $Seconds --label $label --bench-out $($jsonl -replace '\\','/') --screenshot $shot"
         Write-Host "== $label"
+        # Webots prints harmless warnings (e.g. no OpenAL device) on stderr: do not let "Stop" abort the matrix
+        $ErrorActionPreference = "Continue"
         & $Webots --mode=fast --stdout --stderr --batch $world 2>&1 | Select-String "BENCH|Error|Traceback" | ForEach-Object { Write-Host $_ }
+        $ErrorActionPreference = "Stop"
     }
 }
 Remove-Item Env:\MOBLE_WEBOTS_ARGS
