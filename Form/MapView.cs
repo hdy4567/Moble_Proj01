@@ -91,6 +91,26 @@ namespace Moble_Proj01.Form
         //  파괴된 비행기 ID를 보관
         private HashSet<string> destroyedFlights = new HashSet<string>();
 
+        // 추측 항법(Dead Reckoning) + 합성 온도 + Nearest-K 3D 내보내기 + SITL 자기 기체
+        private readonly FlightTracker _tracker = new FlightTracker();
+        private readonly NearestKSelector _nearestSelector = new NearestKSelector(ReadIntEnv("MOBLE_NEAREST_K", 8));
+        private NearestSharedMemory? _nearestShm;
+        private volatile NearestPayload? _nearestPayload;
+        private IReadOnlyList<NearestEntry> _lastNearest = Array.Empty<NearestEntry>();
+        private readonly MavlinkOwnshipReceiver _mavlink = new MavlinkOwnshipReceiver();
+        private readonly Dictionary<string, GMapMarkerRotated> _markersById = new Dictionary<string, GMapMarkerRotated>();
+        private System.Windows.Forms.Timer? _drTimer;
+        private const int DeadReckoningIntervalMs = 100;
+        private bool _sitlActive;
+        private double _ownAltM;
+        private Label lblHudSitl = null!;
+        private Label lblHudNearest = null!;
+
+        private static int ReadIntEnv(string name, int fallback)
+            => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : fallback;
+
+        private static double NowUnix() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+
         private int Score // 프로퍼티
         {
             get => score;
@@ -164,14 +184,17 @@ namespace Moble_Proj01.Form
             // 강화학습 & 챗봇 엔진 초기화 및 HUD/컨트롤 배치
             _avoidanceEngine = new AvoidanceEngine();
             _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
-            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine);
+            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload);
 
             InitializeAiOverlayControls();
             this.FormClosing += (s, e) =>
             {
+                _drTimer?.Stop();
                 _avoidanceEngine.OnCommandComputed -= AvoidanceEngine_OnCommandComputed;
                 _avoidanceEngine.Dispose();
                 _telemetryBridge.Dispose();
+                _mavlink.Dispose();
+                _nearestShm?.Dispose();
                 StopChatbotServer();
             };
         }
@@ -216,48 +239,123 @@ namespace Moble_Proj01.Form
                 return;
             }
 
-            // 참조 주소 보관
-            this.flight_Dict = flight_Dict;
+            // 새 Fix 는 추측 항법 트래커에 넣고(OpenSky time_position 기준), 화면/RTree/충돌검사는
+            // 100ms 타이머(DeadReckoningTick)가 예측 위치로 갱신합니다. 파괴된 블랙리스트 기체는 제외.
+            _tracker.ApplyFixes(flight_Dict.Values, NowUnix(), destroyedFlights);
+            DeadReckoningTick();
+        }
 
-            // 실시간 수신된 데이터를 바탕으로 전역 공간 인덱스 R-Tree를 재빌드합니다.
-            rtreeRoot = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
-            foreach (var flight in flight_Dict.Values)
+        /// <summary>
+        /// 100ms 주기 (UI 스레드, WinForms Timer): SITL 자기 기체 반영 → 예측 위치 계산 → RTree 재빌드 →
+        /// 마커 위치 갱신(재사용) → 충돌 검사 → Nearest-K 선택 → 공유 메모리/브릿지 스냅샷 갱신.
+        /// </summary>
+        private void DeadReckoningTick()
+        {
+            if (IsDisposed) return;
+            double now = NowUnix();
+
+            ApplySitlOwnship();
+
+            // 1. 예측 위치 스냅샷 (매 틱 새 객체 → 다른 스레드가 읽어도 안전)
+            var predicted = _tracker.Step(now);
+            var dict = new Dictionary<string, DTO_flight>(predicted.Count);
+            foreach (var f in predicted)
             {
-                rtreeRoot.Insert(flight);
+                if (destroyedFlights.Contains(f.icao24)) continue;
+                dict[f.icao24] = f;
             }
+            this.flight_Dict = dict;
 
-            _avoidanceEngine.UpdateWorldState(
-                gMapControl1.Position.Lat,
-                gMapControl1.Position.Lng,
-                mainTrack,
-                _ownSpeedMps,
-                rtreeRoot);
+            // 2. 예측 위치 기준 전역 공간 인덱스 R-Tree 재빌드
+            var root = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
+            foreach (var flight in dict.Values) root.Insert(flight);
+            rtreeRoot = root;
 
-            // 새로운 위치 데이터 수신 즉시 실시간 충돌 검사 수행
+            _avoidanceEngine.UpdateWorldState(gMapControl1.Position.Lat, gMapControl1.Position.Lng, mainTrack, _ownSpeedMps, rtreeRoot);
+
+            // 3. 예측 위치로 충돌 검사 (충돌 기체는 트래커/마커에서 제거)
             Bumffercar();
 
-            markerOverlay.Markers.Clear();
+            // 4. 마커 재사용 갱신 (매 틱 Clear/재생성 하지 않음)
+            SyncMarkers();
 
+            // 5. Nearest-K (3D 내보내기)
+            PublishNearest(now);
+
+            UpdateTelemetryHud();
+            gMapControl1.Invalidate();
+        }
+
+        private void SyncMarkers()
+        {
             foreach (var flight in flight_Dict.Values)
             {
-                //  이미 파괴된 블랙리스트 비행기는 API로 새로 들어와도 그리거나 딕셔너리에 넣지 않고 패스!
-                if (destroyedFlights.Contains(flight.icao24)) continue;
-
-                PointLatLng point = new PointLatLng(flight.Latitude, flight.Longitude);
-
-                // OpenSky API의 침로(TrueTrack) 각도를 회전 각도로 전달하여 사용자 지정 회전 마커 생성
-                GMapMarker marker = new GMapMarkerRotated(point, others, (float)flight.TrueTrack);
-
-                // 충돌 감지 식별용 태그
-                marker.Tag = flight.icao24;
-
-                marker.ToolTipText = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack}°";
-                marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
-
-                markerOverlay.Markers.Add(marker);
+                var point = new PointLatLng(flight.Latitude, flight.Longitude);
+                string tip = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack:F0}°\n" +
+                             $"Alt: {flight.AltitudeM:F0} m\nTemp: {flight.SynthTempC:F1} °C [SYNTH]" + (flight.IsStale ? "\nSTALE (no update)" : "");
+                if (_markersById.TryGetValue(flight.icao24, out var m))
+                {
+                    m.Position = point;
+                    m.Angle = (float)flight.TrueTrack;
+                    m.ToolTipText = tip;
+                }
+                else
+                {
+                    // OpenSky API의 침로(TrueTrack) 각도를 회전 각도로 전달하여 사용자 지정 회전 마커 생성
+                    m = new GMapMarkerRotated(point, others, (float)flight.TrueTrack)
+                    {
+                        Tag = flight.icao24, // 충돌 감지 식별용 태그
+                        ToolTipText = tip,
+                        ToolTipMode = MarkerTooltipMode.OnMouseOver
+                    };
+                    _markersById[flight.icao24] = m;
+                    markerOverlay.Markers.Add(m);
+                }
             }
 
-            gMapControl1.Refresh();
+            if (_markersById.Count > flight_Dict.Count)
+            {
+                foreach (var id in _markersById.Keys.Where(id => !flight_Dict.ContainsKey(id)).ToList())
+                {
+                    markerOverlay.Markers.Remove(_markersById[id]);
+                    _markersById.Remove(id);
+                }
+            }
+        }
+
+        private OwnshipFrame CurrentOwnshipFrame()
+        {
+            var s = _sitlActive ? _mavlink.Latest : null;
+            return new OwnshipFrame(
+                gMapControl1.Position.Lat, gMapControl1.Position.Lng, _ownAltM, mainTrack, _ownSpeedMps,
+                _sitlActive ? 1 : 0,
+                s?.BaroTempC is double t ? (float)t : float.NaN,
+                s != null ? (float)s.RollDeg : 0f,
+                s != null ? (float)s.PitchDeg : 0f,
+                s?.BatteryV is double v ? (float)v : float.NaN);
+        }
+
+        private void PublishNearest(double now)
+        {
+            var dict = flight_Dict;
+            _lastNearest = _nearestSelector.Select(rtreeRoot, gMapControl1.Position.Lat, gMapControl1.Position.Lng,
+                id => dict.TryGetValue(id, out var f) ? f : null);
+            var own = CurrentOwnshipFrame();
+            try { _nearestShm?.Write(own, _lastNearest, _nearestSelector.K, now); } catch { }
+            _nearestPayload = NearestPayload.Build(own, _lastNearest, _nearestSelector.K, now);
+        }
+
+        /// <summary>SITL 연결 시 자기 기체 = SITL 위치/방위. 끊기면 방향키 모드로 자동 복귀.</summary>
+        private void ApplySitlOwnship()
+        {
+            bool connected = _mavlink.IsConnected;
+            var s = connected ? _mavlink.Latest : null;
+            _sitlActive = s != null;
+            if (s == null) return;
+            gMapControl1.Position = new PointLatLng(s.Lat, s.Lng);
+            mainTrack = (float)s.HeadingDeg;
+            _ownSpeedMps = s.GroundSpeedMps;
+            _ownAltM = s.AltMslM;
         }
 
 
@@ -326,6 +424,9 @@ namespace Moble_Proj01.Form
             // (step_size가 3이나 10처럼 크면 한 번에 330km를 순간이동하므로 지도가 로딩되지 않아 멈춘 것처럼 보입니다.)
             double step_size = 0.03 / Math.Pow(2, gMapControl1.Zoom - 7);
             bool positionChanged = false;
+
+            // SITL 연결 중에는 SITL 이 자기 기체 위치의 권한을 가짐 (방향키는 SITL 미연결 시 fallback)
+            if (_sitlActive) return;
 
             switch (e.KeyCode)
             {
@@ -396,6 +497,13 @@ namespace Moble_Proj01.Form
             _avoidanceEngine.Start();
             _telemetryBridge.Start();
             StartChatbotServer();
+
+            // Nearest-K 공유 메모리 (Webots supervisor 가 읽음), SITL MAVLink 수신, 100ms 추측 항법 타이머
+            try { _nearestShm = NearestSharedMemory.CreateWriter(); } catch { _nearestShm = null; }
+            _mavlink.Start();
+            _drTimer = new System.Windows.Forms.Timer { Interval = DeadReckoningIntervalMs };
+            _drTimer.Tick += (s, ev) => DeadReckoningTick();
+            _drTimer.Start();
             UpdateTelemetryHud();
 
             // 전투기 배경 누끼따기 (흰색 배경 제거), 
@@ -507,22 +615,17 @@ namespace Moble_Proj01.Form
             foreach (var key in toRemoveKeys)
             {
                 flight_Dict.Remove(key);
+                _tracker.Remove(key);      // 추측 항법 트랙도 제거
                 destroyedFlights.Add(key); // icao24 고유 키를 블랙리스트에 등록하여 영구 제외
             }
-            Score += toRemoveKeys.Count; //  프로퍼티 호출 score 누적 
+            Score += toRemoveKeys.Count; //  프로퍼티 호출 score 누적
 
-            // 4. 마커 동기화 및 화면 갱신
-            markerOverlay.Markers.Clear();
-            foreach (var flight in flight_Dict.Values)
-            {
-                PointLatLng point = new PointLatLng(flight.Latitude, flight.Longitude);
-                GMapMarker marker = new GMapMarkerRotated(point, others, (float)flight.TrueTrack);
-                marker.Tag = flight.icao24;
-                marker.ToolTipText = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack}°";
-                marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
-                markerOverlay.Markers.Add(marker);
-            }
-            gMapControl1.Refresh();
+            // 4. RTree 에서도 제거된 상태로 재빌드, 마커 동기화 및 화면 갱신
+            var root = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
+            foreach (var flight in flight_Dict.Values) root.Insert(flight);
+            rtreeRoot = root;
+            SyncMarkers();
+            gMapControl1.Invalidate();
         }
 
 
@@ -586,8 +689,8 @@ namespace Moble_Proj01.Form
 
             pnlTelemetryHud = new Panel
             {
-                Size = new Size(295, 112),
-                Location = new Point(14, this.ClientSize.Height - 126),
+                Size = new Size(330, 152),
+                Location = new Point(14, this.ClientSize.Height - 166),
                 Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
                 BackColor = Color.FromArgb(220, 15, 23, 42)
             };
@@ -638,6 +741,26 @@ namespace Moble_Proj01.Form
                 BackColor = Color.Transparent
             };
 
+            lblHudSitl = new Label
+            {
+                Text = "OWN: KEYBOARD (SITL udp 14550 waiting)",
+                Location = new Point(10, 108),
+                Size = new Size(315, 18),
+                ForeColor = Color.FromArgb(251, 191, 36),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+            lblHudNearest = new Label
+            {
+                Text = "NEAREST-K: -",
+                Location = new Point(10, 128),
+                Size = new Size(315, 18),
+                ForeColor = Color.FromArgb(244, 114, 182),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+            pnlTelemetryHud.Controls.Add(lblHudSitl);
+            pnlTelemetryHud.Controls.Add(lblHudNearest);
             pnlTelemetryHud.Controls.Add(lblHudSource);
             pnlTelemetryHud.Controls.Add(lblHudCoords);
             pnlTelemetryHud.Controls.Add(lblHudKinematics);
@@ -727,7 +850,7 @@ namespace Moble_Proj01.Form
                     return;
 
                 _lastCommand = cmd;
-                if (cmd.ActiveSource == "GOAL_REACHED")
+                if (cmd.ActiveSource == "GOAL_REACHED" || _sitlActive) // SITL 연결 시 RL 은 권고만 표시, 위치는 SITL 이 결정
                 {
                     UpdateTelemetryHud();
                     return;
@@ -759,6 +882,17 @@ namespace Moble_Proj01.Form
 
             lblHudCoords.Text = $"POS: {gMapControl1.Position.Lat:F4}° N, {gMapControl1.Position.Lng:F4}° E";
             lblHudKinematics.Text = $"HDG: {mainTrack:000.0}° | SPD: {_ownSpeedMps:F0} m/s";
+
+            if (lblHudSitl != null)
+            {
+                var s = _sitlActive ? _mavlink.Latest : null;
+                lblHudSitl.Text = s != null
+                    ? $"OWN: SITL alt {s.RelAltM:F0}m baro {(s.BaroTempC.HasValue ? s.BaroTempC.Value.ToString("F1") : "-")}°C bat {(s.BatteryV.HasValue ? s.BatteryV.Value.ToString("F1") : "-")}V"
+                    : _mavlink.IsListening ? $"OWN: KEYBOARD (SITL udp {_mavlink.BindEndPoint.Port} waiting)" : "OWN: KEYBOARD (MAVLink port busy)";
+                var near = _lastNearest;
+                string first = near.Count > 0 ? $" 1st {near[0].Flight.Callsign} {near[0].DistanceKm:F1}km {near[0].Flight.SynthTempC:F0}°C[SYNTH]" : "";
+                lblHudNearest.Text = $"NEAREST-K: {near.Count}/{_nearestSelector.K} trk {_tracker.Count}{(_nearestShm != null ? " shm" : "")}{first}";
+            }
 
             if (!_isAutoMode)
             {

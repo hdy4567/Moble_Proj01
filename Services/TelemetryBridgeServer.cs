@@ -22,9 +22,13 @@ namespace Moble_Proj01.Services
         private TcpListener? _listener;
         private CancellationTokenSource? _cts;
 
-        public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/")
+        private readonly Func<object?>? _nearestProvider;
+
+        /// <param name="nearestProvider">Returns the latest immutable nearest-K payload (read-only GET /aircraft/nearest).</param>
+        public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/", Func<object?>? nearestProvider = null)
         {
             _engine = engine;
+            _nearestProvider = nearestProvider;
             var uri = new Uri(prefix);
             _address = IPAddress.TryParse(uri.Host, out var ip) ? ip : IPAddress.Loopback;
             _port = uri.Port > 0 ? uri.Port : 18080;
@@ -108,6 +112,22 @@ namespace Moble_Proj01.Services
                     {
                         var snap = _engine.GetSnapshot();
                         await WriteHttpJsonAsync(stream, 200, "OK", snap).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (path == "/aircraft/nearest")
+                    {
+                        // read-only route: GET only, never mutates state
+                        if (method != "GET")
+                        {
+                            await WriteHttpJsonAsync(stream, 405, "Method Not Allowed", new { error = "GET only (read-only route)" }).ConfigureAwait(false);
+                            return;
+                        }
+                        object? payload = _nearestProvider?.Invoke();
+                        if (payload == null)
+                            await WriteHttpJsonAsync(stream, 503, "Service Unavailable", new { error = "nearest set not ready" }).ConfigureAwait(false);
+                        else
+                            await WriteHttpJsonAsync(stream, 200, "OK", payload).ConfigureAwait(false);
                         return;
                     }
 
