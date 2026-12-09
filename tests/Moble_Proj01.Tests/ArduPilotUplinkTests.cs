@@ -309,4 +309,32 @@ public class ArduPilotUplinkTests
         Assert.Equal(375700000, BitConverter.ToInt32(pos!.Value.Payload, 4));
         Assert.Equal(40f, BitConverter.ToSingle(pos.Value.Payload, 12));
     }
+    // ------------------------------------------------------------------ Space bar / hotkeys
+
+    private static OwnshipState State(bool armed, double relAlt, uint mode) =>
+        new(37.5, 127.0, 50 + relAlt, relAlt, 0, 0, 0, 0, 0, 0, null, null, null, null, null, mode, armed, DateTime.UtcNow);
+
+    [Fact]
+    public void SpaceAction_TogglesTakeoffAndLand()
+    {
+        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(null));                        // no SITL state yet
+        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(State(false, 0, CopterMode.Stabilize)));
+        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(State(true, 0.3, CopterMode.Guided))); // armed on the pad
+        Assert.Equal(FlightCommandKind.Land, ArduPilotCommander.SpaceAction(State(true, 30, CopterMode.Guided)));
+        Assert.Equal(FlightCommandKind.Land, ArduPilotCommander.SpaceAction(State(true, 30, CopterMode.Rtl)));
+        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(State(true, 12, CopterMode.Land))); // abort landing
+    }
+
+    [Theory]
+    [InlineData(System.Windows.Forms.Keys.Space, "space")]
+    [InlineData(System.Windows.Forms.Keys.A, "auto")]
+    [InlineData(System.Windows.Forms.Keys.H, "hold")]
+    [InlineData(System.Windows.Forms.Keys.R, "rtl")]
+    [InlineData(System.Windows.Forms.Keys.F2, "expand")]
+    [InlineData(System.Windows.Forms.Keys.M, "expand")]
+    [InlineData(System.Windows.Forms.Keys.C, "chat")]
+    [InlineData(System.Windows.Forms.Keys.Z, null)]
+    [InlineData(System.Windows.Forms.Keys.Up, null)] // arrows keep their old meaning (keyboard own-ship without SITL)
+    public void Hotkeys_SameNamesAsWebotsKeymap(System.Windows.Forms.Keys key, string? name)
+        => Assert.Equal(name, Moble_Proj01.Form.MapView.HotkeyName(key));
 }

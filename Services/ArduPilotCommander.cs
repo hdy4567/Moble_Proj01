@@ -95,6 +95,17 @@ namespace Moble_Proj01.Services
 
         // ------------------------------------------------------------------ high-level commands (return a log line)
 
+        /// <summary>
+        /// Space bar = one-key take-off / land toggle.
+        /// On the ground (or no state yet) -> Takeoff; airborne -> Land; already landing (LAND mode, still in the air)
+        /// -> Takeoff again (climbs back to the take-off altitude in GUIDED, i.e. aborts the landing).
+        /// </summary>
+        public static FlightCommandKind SpaceAction(OwnshipState? s)
+        {
+            if (s == null || !s.Armed || s.RelAltM < 1.0) return FlightCommandKind.Takeoff;
+            return s.CustomMode == CopterMode.Land ? FlightCommandKind.Takeoff : FlightCommandKind.Land;
+        }
+
         public async Task<string> TakeoffAsync(double altM)
         {
             if (!CanCommand) return "SITL(ArduPilot) 미연결: 명령을 보내지 않았습니다.";

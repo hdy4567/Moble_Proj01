@@ -198,6 +198,32 @@ The minimap draws:
 Double-click the minimap to switch to the full window and back. `MOBLE_MINIMAP=0` turns the minimap off,
 and `MOBLE_MINIMAP_SIZE=WxH` changes its size.
 
+The minimap keeps every function of the full window (`Form/MapView.Compact.cs`):
+
+* a top strip with the AUTO/MANUAL toggle, the Space button (its label shows what Space will do: 이륙 or
+  착륙), CHAT and ⤢ (small ↔ large);
+* small (340×250): a 2-line HUD (ArduPilot mode, altitude, speed, heading / RL source, target, K);
+* large (`MOBLE_MINIMAP_SIZE_LARGE`, default 640×470): the full 7-line HUD, with the chat panel on the
+  right;
+* the chat panel (log and input) works the same as in the full window, including flight commands.
+
+### Hotkeys (app window and Webots 3D view)
+
+| Key | Action |
+| --- | --- |
+| Space | on the ground: take-off to 30 m. In the air: LAND. While landing: climb back to 30 m (GUIDED) |
+| A | AUTO (RL) ↔ MANUAL |
+| H | hold (hover at the current position) |
+| R | RTL |
+| M or F2 | minimap small ↔ large |
+| C | chat panel |
+
+In the app the keys are ignored while a text box has focus, and auto-repeat is dropped so holding Space
+does not toggle take-off and land. In the Webots 3D view the supervisor reads the keyboard
+(`sim3d/keymap.py`), sends only key-down edges, ignores Ctrl/Alt combinations (Webots shortcuts such as
+Ctrl+R), and posts `{"text":"key:<name>"}` to `POST /command` on a background thread. The reply is
+printed in the Webots console. Bench, capture and synthetic runs do not enable the keyboard.
+
 ### Resource-saving techniques (game style)
 
 | Technique | Where |
@@ -270,6 +296,8 @@ The tests cover:
   command parser, the RL-to-velocity mapping, `POST /command` with a UTF-8 Korean body, and a UDP
   loopback against a fake autopilot (mode change, ACK wait, the take-off, GUIDED and no-goal conditions,
   the go-to distance limit);
+* the hotkeys: the Space take-off/land decision, the app key names, and the Webots key edges, Ctrl/Alt
+  filtering and the `key:` POST;
 * the thermal colormap and the minimap dock position;
 * the scale rule, LOD, pooling, dirty flags, time slicing, fade-in and interpolation;
 * the billboard tilt;

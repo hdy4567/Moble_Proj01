@@ -38,6 +38,7 @@ from sim3d.synthetic import SyntheticTraffic  # noqa: E402
 from sim3d.colormap import temp_to_rgb  # noqa: E402
 from sim3d import scaling  # noqa: E402
 from sim3d import jet_model  # noqa: E402
+from sim3d import keymap  # noqa: E402
 
 try:
     import psutil  # optional, only for --bench
@@ -224,8 +225,20 @@ def main():
     if args.capture:
         os.makedirs(args.capture, exist_ok=True)
 
+    # 3D view keyboard -> app hotkeys (Space take-off/land, A auto, H hold, R rtl, M minimap size, C chat).
+    # Interactive runs only: the bench/capture runs must not send commands to the app.
+    keyboard = None
+    key_edges = keymap.KeyEdges()
+    if not (args.bench or args.capture or args.duration) and source_name == "shm/http":
+        keyboard = sup.getKeyboard()
+        keyboard.enable(dt_ms)
+        print("keys: Space=take-off/land  A=auto/manual  H=hold  R=rtl  M=minimap size  C=chat", flush=True)
+
     while sup.step(dt_ms) != -1:
         now = time.time()
+        if keyboard is not None:
+            for name in key_edges.update(keymap.read_keys(keyboard)):
+                keymap.post_hotkey(name, on_reply=lambda n, r: print(f"[key {n}] {r}", flush=True))
         if now - last_read >= read_period:
             last_read = now
             snap = read()

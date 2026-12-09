@@ -358,12 +358,13 @@ namespace Moble_Proj01.Form
             {
                 if (c == gMapControl1) continue;
                 _savedVisibility.Add((c, c.Visible));
-                c.Visible = false; // HUD/챗봇/버튼은 메인(Webots) 쪽으로 — 미니맵엔 지도만
+                c.Visible = false; // 원래 화면의 버튼들은 숨기고, 아래 EnterCompactOverlay 가 미니맵용 조작부만 다시 배치
             }
             FormBorderStyle = FormBorderStyle.None;
             ClientSize = MinimapSize;
             gMapControl1.Bounds = new Rectangle(0, 0, MinimapSize.Width, MinimapSize.Height);
             gMapControl1.Zoom = MinimapZoom;
+            EnterCompactOverlay(); // AUTO/MANUAL · Space(이륙/착륙) · 채팅 · 2줄 HUD · ⤢ 크게 (MapView.Compact.cs)
             // 미니맵도 원래 Kuzmo 필터(색상반전+딥블루) 디자인 유지 — 340x250 @5Hz라 비용 미미
             MinimapDocker.SetOwner(Handle, _webotsHwnd); // Webots 창 위에 붙어 다님 (전역 TopMost 아님)
         }
@@ -374,6 +375,7 @@ namespace Moble_Proj01.Form
             MinimapDocker.SetOwner(Handle, IntPtr.Zero);
             FormBorderStyle = _savedBorder;
             Bounds = _savedBounds;
+            ExitCompactOverlay();
             gMapControl1.Bounds = _savedMapBounds;
             gMapControl1.Zoom = _savedZoom;
             if (gMapControl1 is KuzmoMapControl k) k.FilterEnabled = true;
@@ -516,6 +518,9 @@ namespace Moble_Proj01.Form
             {
                 return base.ProcessCmdKey(ref msg, keyData);
             }
+
+            // Space(이륙/착륙) · A(AUTO↔MANUAL) · H(정지) · R(귀환) · F2(미니맵 크게) · C(채팅) — MapView.Compact.cs
+            if (TryHandleHotkey(ref msg, keyData)) return true;
 
             Keys key = keyData & Keys.KeyCode;
             if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right)
@@ -962,6 +967,7 @@ namespace Moble_Proj01.Form
             btnAutoMode.BringToFront();
             btnToggleChat.BringToFront();
             pnlTelemetryHud.BringToFront();
+            InitializeCompactControls();
         }
 
         private void AvoidanceEngine_OnCommandComputed(object? sender, AvoidanceCommand cmd)
@@ -1033,6 +1039,7 @@ namespace Moble_Proj01.Form
                 string first = near.Count > 0 ? $" 1st {near[0].Flight.Callsign} {near[0].DistanceKm:F1}km {near[0].Flight.SynthTempC:F0}°C[SYNTH]" : "";
                 lblHudNearest.Text = $"NEAREST-K: {near.Count}/{_nearestSelector.K} trk {_tracker.Count}{(_nearestShm != null ? " shm" : "")}{first}";
             }
+            UpdateSpaceButton(); // Space 버튼 라벨(이륙/착륙) + 미니맵 2줄 HUD
 
             if (!_isAutoMode)
             {
@@ -1231,6 +1238,12 @@ namespace Moble_Proj01.Form
             {
                 try
                 {
+                    if (text.StartsWith("key:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // hotkeys from the Webots 3D view (nearest_supervisor.py keyboard → POST /command)
+                        tcs.TrySetResult(await RunHotkeyAsync(text.Substring(4).Trim().ToLowerInvariant()));
+                        return;
+                    }
                     txtChatLog.AppendText($"\r\n[BRIDGE] {text}\r\n");
                     string? r = await ExecuteFlightCommandAsync(text);
                     if (r != null)
