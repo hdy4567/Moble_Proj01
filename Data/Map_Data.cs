@@ -21,6 +21,19 @@ namespace Moble_Proj01.Data
         //public static event Action<List<DTO_flight>> OnFlightDataUpdated;
         public static event Action<Dictionary<string, DTO_flight>> OnFlightDataUpdated;
 
+        /// <summary>OpenSky gate status lines (429 wait, account lock, second instance), raised only when it changes.</summary>
+        public static event Action<string>? OnGateStatus;
+        private static readonly Moble_Proj01.Services.OpenSkyGate Gate = new Moble_Proj01.Services.OpenSkyGate();
+        private static string _lastGateStatus = "";
+
+        private static void ReportGate(string status)
+        {
+            if (status == _lastGateStatus) return;
+            _lastGateStatus = status;
+            Console.WriteLine($"[OpenSky] {status}");
+            OnGateStatus?.Invoke(status);
+        }
+
 
 
 
@@ -64,22 +77,52 @@ namespace Moble_Proj01.Data
                     Console.WriteLine("호출중");
 
 
-                    // 공식 REST API 스펙에 따른 Bounding Box 쿼리 파라미터 적용
-                    string url = "https://opensky-network.org/api/states/all?lamin=33.0&lomin=124.5&lamax=38.5&lomax=131.5";
-                    HttpResponseMessage response = await httpClient.GetAsync(url);
-
-
-
-                    if (flag)
+                    string jsonString;
+                    // 재현 가능한 테스트/측정용: MOBLE_OPENSKY_REPLAY=<states.json> 이면 저장된 응답을 재생 (시간은 현재로 이동)
+                    string? replay = Environment.GetEnvironmentVariable("MOBLE_OPENSKY_REPLAY");
+                    if (!string.IsNullOrEmpty(replay) && System.IO.File.Exists(replay))
                     {
-                        MessageBox.Show($" 업데이트 ! : {(int)response.StatusCode} {response.ReasonPhrase}\r\n", "디버그 정보", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        flag = false;
+                        jsonString = System.IO.File.ReadAllText(replay);
                     }
+                    else
+                    {
+                        // 429 대기 · 계정 잠금 · 인스턴스 1개만 조회 (Services/OpenSkyGate.cs). 막혀 있으면 호출 자체를 하지 않음
+                        string? blocked = Gate.CheckNow(DateTime.UtcNow);
+                        if (blocked != null)
+                        {
+                            ReportGate("조회 안 함: " + blocked);
+                            await Task.Delay(10000);
+                            continue;
+                        }
 
+                        // 공식 REST API 스펙에 따른 Bounding Box 쿼리 파라미터 적용
+                        string url = "https://opensky-network.org/api/states/all?lamin=33.0&lomin=124.5&lamax=38.5&lomax=131.5";
+                        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                        string? token = await Gate.GetTokenAsync(httpClient);
+                        if (token != null) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                        HttpResponseMessage response = await httpClient.SendAsync(request);
+                        if ((int)response.StatusCode == 429)
+                        {
+                            var wait = Moble_Proj01.Services.OpenSkyGate.RetryAfter(response.Headers);
+                            Gate.Block(DateTime.UtcNow + wait);
+                            ReportGate($"429 요청 한도 초과: {wait.TotalMinutes:F0}분 동안 조회를 멈춥니다 (이 PC의 모든 앱 인스턴스 공통)");
+                            await Task.Delay(10000);
+                            continue;
+                        }
+                        ReportGate(token != null ? "계정으로 조회 중" : "익명 조회 중 (MOBLE_OPENSKY_ALLOW_ANONYMOUS=1)");
 
-                    response.EnsureSuccessStatusCode();
+                        if (flag)
+                        {
+                            // 디버그 알림: 폴링 루프를 막지 않도록 별도 스레드에서 표시 (MessageBox 는 확인 전까지 스레드를 블록함)
+                            string info = $" 업데이트 ! : {(int)response.StatusCode} {response.ReasonPhrase}\r\n";
+                            if (Environment.GetEnvironmentVariable("MOBLE_NO_DEBUG_POPUP") != "1")
+                                _ = Task.Run(() => MessageBox.Show(info, "디버그 정보", MessageBoxButtons.OK, MessageBoxIcon.Information));
+                            flag = false;
+                        }
 
-                    string jsonString = await response.Content.ReadAsStringAsync();
+                        response.EnsureSuccessStatusCode();
+                        jsonString = await response.Content.ReadAsStringAsync();
+                    }
 
                     // [디버그 계층] 원본 데이터 길이 및 프리뷰(미리보기)
                     //Console.WriteLine($"[디버그] 수신된 데이터 길이: {jsonString.Length}자\r\n");
@@ -94,6 +137,10 @@ namespace Moble_Proj01.Data
                         // 즉 var + 리스트 + foreach 문법으로, JSON 배열을 순회하면서 각 항공기 데이터를 DTO_flight 객체로 변환
                         // 역직렬화로, 내 프로그램이 이해할 수 있는 형태로 변환. 
                         JsonElement root = doc.RootElement;
+                        // replay 모드: 응답의 time 을 현재 시각으로 옮겨서 추측 항법이 정상 동작하게 함
+                        double timeShift = 0;
+                        if (!string.IsNullOrEmpty(replay) && root.TryGetProperty("time", out var tProp) && tProp.ValueKind == JsonValueKind.Number)
+                            timeShift = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0 - tProp.GetDouble();
                         if (root.TryGetProperty("states", out JsonElement statesElement))
 
                         {
@@ -134,16 +181,30 @@ namespace Moble_Proj01.Data
                                             double latitude = state[6].GetDouble();
                                             double longitude = state[5].GetDouble();
                                             double trueTrack = state[10].ValueKind == JsonValueKind.Number ? state[10].GetDouble() : 0.0;
+                                            double velocity = state[9].ValueKind == JsonValueKind.Number ? state[9].GetDouble() : 220.0;
+
+                                            // 추측 항법용 필드: [3]time_position, [4]last_contact, [7]baro_altitude, [8]on_ground,
+                                            // [11]vertical_rate, [13]geo_altitude  (null 일 수 있음)
+                                            double? timePos = Num(state, 3) ?? Num(state, 4);
+                                            if (timePos.HasValue) timePos += timeShift;
+                                            double altitude = Num(state, 13) ?? Num(state, 7) ?? 0.0;
+                                            double vrate = Num(state, 11) ?? 0.0;
+                                            bool onGround = state.GetArrayLength() > 8 && state[8].ValueKind == JsonValueKind.True;
 
                                             sb.AppendLine($"[{callsign}] ID: {icao24} | 위치: ({latitude:F4}, {longitude:F4}) | 방향: {trueTrack}도");
 
                                             flight_list.Add(new DTO_flight
                                             {
-                                                icao24 = icao24,
-                                                Callsign = callsign,
+                                                icao24 = icao24 ?? string.Empty,
+                                                Callsign = callsign ?? "N/A",
                                                 Latitude = latitude,
                                                 Longitude = longitude,
-                                                TrueTrack = trueTrack
+                                                TrueTrack = trueTrack,
+                                                Velocity = velocity,
+                                                AltitudeM = altitude,
+                                                VerticalRate = vrate,
+                                                TimePositionUnix = timePos,
+                                                OnGround = onGround
                                             });
                                             break;
 
@@ -181,6 +242,10 @@ namespace Moble_Proj01.Data
                 await Task.Delay(10000);
             }
         }
+
+        /// <summary>OpenSky 상태 벡터의 숫자 필드를 안전하게 읽음 (없거나 null 이면 null)</summary>
+        private static double? Num(JsonElement state, int index)
+            => state.GetArrayLength() > index && state[index].ValueKind == JsonValueKind.Number ? state[index].GetDouble() : null;
 
         private void pictureBox1_Click(object sender, EventArgs e)
         {

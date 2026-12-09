@@ -1,0 +1,108 @@
+#VRML_SIM R2025a utf8
+# Nearest-K 3D view for Moble_Proj01. No EXTERNPROTO on purpose (nothing to download, light on Intel UHD 630).
+# Everything except the aircraft is grey (saturation ~0) so the pseudo-thermal aircraft colours are easy to
+# threshold with OpenCV. Aircraft nodes are NOT in this file: the supervisor imports a fixed pool once at start.
+
+WorldInfo {
+  info [ "Moble_Proj01 nearest-K view (SYNTHETIC temperature colours)" ]
+  title "Moble nearest-K"
+  coordinateSystem "ENU"
+  basicTimeStep 32
+  FPS 30
+}
+DEF VIEW Viewpoint {
+  orientation 0 1 0 0.95
+  position -70 0 105
+  fieldOfView 1.2
+  near 0.5
+  far 240
+  follow "own_drone"
+  followType "Mounted Shot"
+  followSmoothness 0.3
+}
+Background {
+  skyColor [ 0.55 0.55 0.56 ]
+}
+DEF SUN DirectionalLight {
+  direction -0.4 -0.3 -1
+  intensity 2.2
+  castShadows FALSE
+}
+DEF FOG Fog {
+  color 0.55 0.55 0.56
+  fogType "LINEAR"
+  visibilityRange 230
+}
+DEF GROUND Pose {
+  translation 0 0 -2
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.32 0.32 0.33
+        roughness 1
+        metalness 0
+      }
+      geometry Plane {
+        size 400 400
+      }
+      castShadows FALSE
+    }
+  ]
+}
+DEF RANGE_RINGS Pose {
+  translation 0 0 -1.9
+  children [
+    Shape {
+      appearance PBRAppearance {
+        baseColor 0.45 0.45 0.46
+        roughness 1
+        metalness 0
+        transparency 0.5
+      }
+      geometry Cylinder {
+        height 0.01
+        radius 48
+        subdivision 48
+        side FALSE
+        bottom FALSE
+      }
+      castShadows FALSE
+    }
+  ]
+}
+DEF OWN Solid {
+  translation 0 0 3
+  name "own_drone"
+  children [
+    Shape {
+      appearance DEF OWN_APP PBRAppearance {
+        baseColor 0.9 0.9 0.9
+        roughness 0.6
+        metalness 0
+      }
+      geometry Box {
+        size 2.4 2.4 0.4
+      }
+    }
+    Pose {
+      translation 1.4 0 0
+      children [
+        Shape {
+          appearance USE OWN_APP
+          geometry Box {
+            size 0.8 0.3 0.3
+          }
+        }
+      ]
+    }
+  ]
+}
+DEF SUPERVISOR Robot {
+  translation 0 0 100
+  rotation 0 1 0 1.5708
+  name "nearest_supervisor"
+  controller "nearest_supervisor"
+  controllerArgs [ ]
+  supervisor TRUE
+  children [ ]
+}

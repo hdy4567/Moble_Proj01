@@ -361,3 +361,18 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# --- Moble_Proj01: SITL / Webots / measurement artefacts (never commit large binaries) ---
+.sitl/
+sitl_bin/
+*.elf
+eeprom.bin
+*.tlog
+*.tlog.raw
+mav.parm
+logs/
+terrain/
+webots/**/.*.wbproj
+webots/**/*.wbt.cache
+webots/controllers/**/__pycache__/
+bench_out/
+*.pyc

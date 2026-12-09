@@ -1,0 +1,13 @@
+# Python packages the pytest suite (tests/*.py) needs. Training-only packages (torch, stable-baselines3) are not
+# needed: the tests run the committed ONNX policy with onnxruntime.
+numpy>=2.0
+onnxruntime>=1.18
+gymnasium>=1.0
+fastapi>=0.110
+httpx>=0.27
+pydantic>=2.6
+uvicorn>=0.29
+sqlite-vec>=0.1.6
+pytest>=8.0
+pytest-asyncio>=0.23
+opencv-python-headless>=4.8

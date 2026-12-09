@@ -1,19 +1,26 @@
-using GMap.NET;
+﻿using GMap.NET;
 using GMap.NET.MapProviders;
 using GMap.NET.Projections;
 using GMap.NET.WindowsForms;
 using GMap.NET.WindowsForms.Markers;
 using Moble_Proj01.Data; // 데이터 폴더 참조
+using Moble_Proj01.Services;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Data.Entity.Migrations.Model;
+using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Linq;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -54,9 +61,82 @@ namespace Moble_Proj01.Form
         private float mainTrack = 0f;
         private int score = 0;
 
+        // 강화학습(Fast Loop) 및 챗봇 브릿지(Slow Loop)
+        private readonly AvoidanceEngine _avoidanceEngine;
+        private readonly TelemetryBridgeServer _telemetryBridge;
+        private static readonly HttpClient _chatHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        private Process? _chatbotProcess;
+        private double _ownSpeedMps = 220.0;
+        /// <summary>Owner decision 2026-12-09: the app always starts in MANUAL; AUTO only by the A key / AUTO button / chat.</summary>
+        public const bool StartInAutoMode = false;
+        private bool _isAutoMode = StartInAutoMode;
+        private AvoidanceCommand? _lastCommand;
+        private const double AutoStepSeconds = 0.5;
+
+        // 동적 HUD & 챗봇 UI 컨트롤
+        private Button btnAutoMode = null!;
+        private Button btnToggleChat = null!;
+        private Panel pnlTelemetryHud = null!;
+        private Label lblHudSource = null!;
+        private Label lblHudCoords = null!;
+        private Label lblHudKinematics = null!;
+        private Label lblHudCommand = null!;
+        private Label lblHudTarget = null!;
+        private double? _targetLat;
+        private double? _targetLng;
+        private Panel pnlChatbot = null!;
+        private TextBox txtChatLog = null!;
+        private TextBox txtChatInput = null!;
+        private Button btnChatSend = null!;
+
 
         //  파괴된 비행기 ID를 보관
         private HashSet<string> destroyedFlights = new HashSet<string>();
+
+        // 추측 항법(Dead Reckoning) + 합성 온도 + Nearest-K 3D 내보내기 + SITL 자기 기체
+        private readonly FlightTracker _tracker = new FlightTracker();
+        private readonly NearestKSelector _nearestSelector = new NearestKSelector(ReadIntEnv("MOBLE_NEAREST_K", 8));
+        private NearestSharedMemory? _nearestShm;
+        private volatile NearestPayload? _nearestPayload;
+        private IReadOnlyList<NearestEntry> _lastNearest = Array.Empty<NearestEntry>();
+        private readonly MavlinkOwnshipReceiver _mavlink = new MavlinkOwnshipReceiver();
+        private ArduPilotCommander _commander = null!; // 앱(두뇌) → ArduPilot(몸) 명령 송신
+        private string _lastUplinkSkip = "";
+        private readonly Dictionary<string, GMapMarkerRotated> _markersById = new Dictionary<string, GMapMarkerRotated>();
+        private System.Windows.Forms.Timer? _drTimer;
+        private const int DeadReckoningIntervalMs = 100;
+        private bool _sitlActive;
+        private double _ownAltM;
+        private Label lblHudSitl = null!;
+        private Label lblHudNearest = null!;
+
+        // 미니맵 모드: Webots 3D 화면이 메인, 이 G-map 폼은 Webots 3D 뷰 오른쪽 아래에 붙는 보조 미니맵
+        private System.Windows.Forms.Timer? _minimapTimer;
+        private IntPtr _webotsHwnd = IntPtr.Zero;
+        private int _minimapRefind;
+        private bool _minimapMode;
+        private bool _minimapSuspended;   // 미니맵 더블클릭 → 전체 창으로 잠시 복귀
+        private Rectangle _savedBounds;
+        private Rectangle _savedMapBounds;
+        private FormBorderStyle _savedBorder;
+        private double _savedZoom;
+        private readonly List<(System.Windows.Forms.Control C, bool Visible)> _savedVisibility = new();
+        private int _tickCount;
+        private static readonly bool MinimapEnabled = Environment.GetEnvironmentVariable("MOBLE_MINIMAP") != "0";
+        private static readonly Size MinimapSize = ParseSize(Environment.GetEnvironmentVariable("MOBLE_MINIMAP_SIZE"), new Size(340, 250));
+        private const int MinimapMargin = 12;
+        private const double MinimapZoom = 9;
+
+        private static Size ParseSize(string? s, Size fallback)
+        {
+            var p = s?.Split('x', 'X');
+            return p != null && p.Length == 2 && int.TryParse(p[0], out int w) && int.TryParse(p[1], out int h) ? new Size(w, h) : fallback;
+        }
+
+        private static int ReadIntEnv(string name, int fallback)
+            => int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : fallback;
+
+        private static double NowUnix() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 
         private int Score // 프로퍼티
         {
@@ -73,6 +153,7 @@ namespace Moble_Proj01.Form
             InitializeComponent();
             // data 이벤트 구독, 실시간 데이터 수신용
             Map_Data.OnFlightDataUpdated += Map_Data_OnFlightDataUpdated;
+            Map_Data.OnGateStatus += s => AppendChatLineSafe($"[OpenSky] {s}"); // 429 대기 / 계정 잠금 / 2번째 인스턴스
 
             // OSM 타일 서버 차단 방지용 UserAgent 설정 (반드시 타일 다운로드 요청 전에 설정되어야 함)
             GMapProvider.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GMap.NET/1.0";
@@ -128,7 +209,23 @@ namespace Moble_Proj01.Form
             this.KeyPreview = true;
             this.KeyDown += Map_View_KeyDown;
 
+            // 강화학습 & 챗봇 엔진 초기화 및 HUD/컨트롤 배치
+            _avoidanceEngine = new AvoidanceEngine();
+            _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
+            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload,
+                commandHandler: HandleBridgeCommandAsync, sensorHandler: HandleSensorFrame);
 
+            InitializeAiOverlayControls();
+            this.FormClosing += (s, e) =>
+            {
+                _drTimer?.Stop();
+                _avoidanceEngine.OnCommandComputed -= AvoidanceEngine_OnCommandComputed;
+                _avoidanceEngine.Dispose();
+                _telemetryBridge.Dispose();
+                _mavlink.Dispose();
+                _nearestShm?.Dispose();
+                StopChatbotServer();
+            };
         }
 
 
@@ -171,41 +268,224 @@ namespace Moble_Proj01.Form
                 return;
             }
 
-            // 참조 주소 보관
-            this.flight_Dict = flight_Dict;
+            // 새 Fix 는 추측 항법 트래커에 넣고(OpenSky time_position 기준), 화면/RTree/충돌검사는
+            // 100ms 타이머(DeadReckoningTick)가 예측 위치로 갱신합니다. 파괴된 블랙리스트 기체는 제외.
+            _tracker.ApplyFixes(flight_Dict.Values, NowUnix(), destroyedFlights);
+            DeadReckoningTick();
+        }
 
-            // 실시간 수신된 데이터를 바탕으로 전역 공간 인덱스 R-Tree를 재빌드합니다.
-            rtreeRoot = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
-            foreach (var flight in flight_Dict.Values)
+        /// <summary>
+        /// 100ms 주기 (UI 스레드, WinForms Timer): SITL 자기 기체 반영 → 예측 위치 계산 → RTree 재빌드 →
+        /// 마커 위치 갱신(재사용) → 충돌 검사 → Nearest-K 선택 → 공유 메모리/브릿지 스냅샷 갱신.
+        /// </summary>
+        private void DeadReckoningTick()
+        {
+            if (IsDisposed) return;
+            double now = NowUnix();
+
+            ApplySitlOwnship();
+
+            // 1. 예측 위치 스냅샷 (매 틱 새 객체 → 다른 스레드가 읽어도 안전)
+            var predicted = _tracker.Step(now);
+            var dict = new Dictionary<string, DTO_flight>(predicted.Count);
+            foreach (var f in predicted)
             {
-                rtreeRoot.Insert(flight);
+                if (destroyedFlights.Contains(f.icao24)) continue;
+                dict[f.icao24] = f;
             }
+            MergeTestbed(dict, now); // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
+            this.flight_Dict = dict;
 
-            // 새로운 위치 데이터 수신 즉시 실시간 충돌 검사 수행
+            // 2. 예측 위치 기준 전역 공간 인덱스 R-Tree 재빌드
+            var root = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
+            foreach (var flight in dict.Values) root.Insert(flight);
+            rtreeRoot = root;
+
+            _avoidanceEngine.UpdateWorldState(gMapControl1.Position.Lat, gMapControl1.Position.Lng, mainTrack, _ownSpeedMps, rtreeRoot);
+
+            // 3. 예측 위치로 충돌 검사 (충돌 기체는 트래커/마커에서 제거)
             Bumffercar();
 
-            markerOverlay.Markers.Clear();
+            // 4. 마커 재사용 갱신 (매 틱 Clear/재생성 하지 않음)
+            SyncMarkers();
 
-            foreach (var flight in flight_Dict.Values)
+            // 5. Nearest-K (3D 내보내기)
+            PublishNearest(now);
+
+            UpdateTelemetryHud();
+            // 미니맵 모드는 화면 갱신 5Hz (데이터/공유메모리는 계속 10Hz)
+            if (!_minimapMode || (++_tickCount % 2) == 0)
+                gMapControl1.Invalidate();
+        }
+
+        /// <summary>250ms 마다 Webots 창을 찾아 미니맵 모드 진입/위치 추적/해제.</summary>
+        private void MinimapTick()
+        {
+            if (IsDisposed) return;
+            // re-find when the held window is gone/hidden, and every ~2 s anyway (the loading dialog may have been
+            // the biggest window when we first looked); re-own the minimap if the Webots window changed
+            if (!MinimapDocker.IsUsable(_webotsHwnd) || ++_minimapRefind % 8 == 0)
             {
-                //  이미 파괴된 블랙리스트 비행기는 API로 새로 들어와도 그리거나 딕셔너리에 넣지 않고 패스!
-                if (destroyedFlights.Contains(flight.icao24)) continue;
-
-                PointLatLng point = new PointLatLng(flight.Latitude, flight.Longitude);
-
-                // OpenSky API의 침로(TrueTrack) 각도를 회전 각도로 전달하여 사용자 지정 회전 마커 생성
-                GMapMarker marker = new GMapMarkerRotated(point, others, (float)flight.TrueTrack);
-
-                // 충돌 감지 식별용 태그
-                marker.Tag = flight.icao24;
-
-                marker.ToolTipText = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack}°";
-                marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
-
-                markerOverlay.Markers.Add(marker);
+                var h = MinimapDocker.FindWebotsWindow();
+                if (h != _webotsHwnd)
+                {
+                    _webotsHwnd = h;
+                    if (_minimapMode && h != IntPtr.Zero) MinimapDocker.SetOwner(Handle, h);
+                }
             }
 
-            gMapControl1.Refresh();
+            // --minimap: compact from the start; until Webots is up it docks to the screen's bottom-right
+            bool want = MinimapEnabled && !_minimapSuspended && (_webotsHwnd != IntPtr.Zero || StartMinimap);
+            if (want && !_minimapMode) EnterMinimapMode();
+            else if (!want && _minimapMode) ExitMinimapMode();
+
+            if (!_minimapMode) return;
+            if (_webotsHwnd != IntPtr.Zero && MinimapDocker.IsMinimized(_webotsHwnd))
+            {
+                if (Visible) Hide();
+                return;
+            }
+            if (!Visible) Show();
+            var view = _webotsHwnd != IntPtr.Zero ? MinimapDocker.Find3DViewRect(_webotsHwnd) : Screen.FromControl(this).WorkingArea;
+            var pos = MinimapDocker.DockPosition(view, Size, MinimapMargin);
+            if (Location != pos) Location = pos;
+        }
+
+        private void EnterMinimapMode()
+        {
+            _minimapMode = true;
+            _savedBounds = Bounds;
+            _savedBorder = FormBorderStyle;
+            _savedMapBounds = gMapControl1.Bounds;
+            _savedZoom = gMapControl1.Zoom;
+            _savedVisibility.Clear();
+            foreach (System.Windows.Forms.Control c in Controls)
+            {
+                if (c == gMapControl1) continue;
+                _savedVisibility.Add((c, c.Visible));
+                c.Visible = false; // 원래 화면의 버튼들은 숨기고, 아래 EnterCompactOverlay 가 미니맵용 조작부만 다시 배치
+            }
+            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = MinimapSize;
+            gMapControl1.Bounds = new Rectangle(0, 0, MinimapSize.Width, MinimapSize.Height);
+            gMapControl1.Zoom = MinimapZoom;
+            EnterCompactOverlay(); // AUTO/MANUAL · Space(이륙/착륙) · 채팅 · 2줄 HUD · ⤢ 크게 (MapView.Compact.cs)
+            // 미니맵도 원래 Kuzmo 필터(색상반전+딥블루) 디자인 유지 — 340x250 @5Hz라 비용 미미
+            MinimapDocker.SetOwner(Handle, _webotsHwnd); // Webots 창 위에 붙어 다님 (전역 TopMost 아님)
+        }
+
+        private void ExitMinimapMode()
+        {
+            _minimapMode = false;
+            MinimapDocker.SetOwner(Handle, IntPtr.Zero);
+            FormBorderStyle = _savedBorder;
+            Bounds = _savedBounds;
+            ExitCompactOverlay();
+            gMapControl1.Bounds = _savedMapBounds;
+            gMapControl1.Zoom = _savedZoom;
+            if (gMapControl1 is KuzmoMapControl k) k.FilterEnabled = true;
+            foreach (var (c, v) in _savedVisibility) c.Visible = v;
+            _savedVisibility.Clear();
+            if (!Visible) Show();
+        }
+
+        /// <summary>미니맵에 Nearest-K(열화상 색 링) + 3D 추적 카메라 시야 부채꼴 표시.</summary>
+        private void DrawNearestOverlay(Graphics g, float cx, float cy)
+        {
+            // 3D chase camera looks along the own heading → forward wedge ±35°
+            float r = Math.Min(gMapControl1.Width, gMapControl1.Height) * 0.45f;
+            using (var wedge = new SolidBrush(Color.FromArgb(40, 255, 255, 255)))
+                g.FillPie(wedge, cx - r, cy - r, 2 * r, 2 * r, mainTrack - 90f - 35f, 70f);
+
+            foreach (var e in _lastNearest)
+            {
+                GPoint p = gMapControl1.FromLatLngToLocal(new PointLatLng(e.Flight.Latitude, e.Flight.Longitude));
+                using var pen = new Pen(ThermalColormap.FromTemp(e.Flight.SynthTempC), 2.5f);
+                g.DrawEllipse(pen, p.X - 11, p.Y - 11, 22, 22);
+            }
+            DrawSensorOverlay(g, cx, cy);
+        }
+
+        private void SyncMarkers()
+        {
+            foreach (var flight in flight_Dict.Values)
+            {
+                var point = new PointLatLng(flight.Latitude, flight.Longitude);
+                string tip = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack:F0}°\n" +
+                             $"Alt: {flight.AltitudeM:F0} m\nTemp: {flight.SynthTempC:F1} °C [SYNTH]" + (flight.IsStale ? "\nSTALE (no update)" : "");
+                if (_markersById.TryGetValue(flight.icao24, out var m))
+                {
+                    m.Position = point;
+                    m.Angle = (float)flight.TrueTrack;
+                    m.ToolTipText = tip;
+                }
+                else
+                {
+                    // OpenSky API의 침로(TrueTrack) 각도를 회전 각도로 전달하여 사용자 지정 회전 마커 생성
+                    m = new GMapMarkerRotated(point, others, (float)flight.TrueTrack)
+                    {
+                        Tag = flight.icao24, // 충돌 감지 식별용 태그
+                        ToolTipText = tip,
+                        ToolTipMode = MarkerTooltipMode.OnMouseOver
+                    };
+                    _markersById[flight.icao24] = m;
+                    markerOverlay.Markers.Add(m);
+                }
+            }
+
+            if (_markersById.Count > flight_Dict.Count)
+            {
+                foreach (var id in _markersById.Keys.Where(id => !flight_Dict.ContainsKey(id)).ToList())
+                {
+                    markerOverlay.Markers.Remove(_markersById[id]);
+                    _markersById.Remove(id);
+                }
+            }
+        }
+
+        private OwnshipFrame CurrentOwnshipFrame()
+        {
+            var s = _sitlActive ? _mavlink.Latest : null;
+            return new OwnshipFrame(
+                gMapControl1.Position.Lat, gMapControl1.Position.Lng, _ownAltM, mainTrack, _ownSpeedMps,
+                _sitlActive ? 1 : 0,
+                s?.BaroTempC is double t ? (float)t : float.NaN,
+                s != null ? (float)s.RollDeg : 0f,
+                s != null ? (float)s.PitchDeg : 0f,
+                s?.BatteryV is double v ? (float)v : float.NaN);
+        }
+
+        private void PublishNearest(double now)
+        {
+            var dict = flight_Dict;
+            _lastNearest = _nearestSelector.Select(rtreeRoot, gMapControl1.Position.Lat, gMapControl1.Position.Lng,
+                id => dict.TryGetValue(id, out var f) ? f : null);
+            var own = CurrentOwnshipFrame();
+            try { _nearestShm?.Write(own, _lastNearest, _nearestSelector.K, now); } catch { }
+            _nearestPayload = NearestPayload.Build(own, _lastNearest, _nearestSelector.K, now, dict.Count);
+        }
+
+        private readonly (AvoidanceProfile Aircraft, AvoidanceProfile Drone) _profiles = AvoidanceProfile.Load(); // assets/config/avoidance_profiles.json
+
+        /// <summary>SITL 연결 시 자기 기체 = SITL 위치/방위. 끊기면 방향키 모드로 자동 복귀.</summary>
+        private void ApplySitlOwnship()
+        {
+            bool connected = _mavlink.IsConnected;
+            var s = connected ? _mavlink.Latest : null;
+            _sitlActive = s != null;
+            // ownship = SITL drone -> drone profile (goal 15 m, 0..15 m/s, safety 0.3 km); otherwise aircraft profile
+            var profile = _sitlActive ? _profiles.Drone : _profiles.Aircraft;
+            if (!ReferenceEquals(_avoidanceEngine.Profile, profile))
+            {
+                _avoidanceEngine.Profile = profile;
+                if (_sitlActive) _commander?.ApplyProfile(profile);
+                AppendChatLineSafe($"[RL] 프로필: {profile.Name} (도착 {profile.GoalReachedKm * 1000:F0} m, 속도 {profile.MinOwnSpeedMps:F0}~{profile.MaxOwnSpeedMps:F0} m/s, 안전반경 {profile.DefaultSafetyKm:F2} km)");
+            }
+            if (s == null) return;
+            gMapControl1.Position = new PointLatLng(s.Lat, s.Lng);
+            mainTrack = (float)s.HeadingDeg;
+            _ownSpeedMps = s.GroundSpeedMps;
+            _ownAltM = s.AltMslM;
         }
 
 
@@ -250,6 +530,15 @@ namespace Moble_Proj01.Form
         /// </summary>
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (txtChatInput != null && txtChatInput.Focused)
+            {
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
+
+            // 수동 조종(누르고 있는 동안): Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전 (SITL 연결 시)
+            // 단발 키: A(AUTO↔MANUAL) · H(정지) · R(귀환) · M/F2(미니맵 크기) · C(채팅) — MapView.Compact.cs
+            if (TryHandleHotkey(ref msg, keyData)) return true;
+
             Keys key = keyData & Keys.KeyCode;
             if (key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right)
             {
@@ -269,6 +558,9 @@ namespace Moble_Proj01.Form
             // (step_size가 3이나 10처럼 크면 한 번에 330km를 순간이동하므로 지도가 로딩되지 않아 멈춘 것처럼 보입니다.)
             double step_size = 0.03 / Math.Pow(2, gMapControl1.Zoom - 7);
             bool positionChanged = false;
+
+            // SITL 연결 중에는 SITL 이 자기 기체 위치의 권한을 가짐 (방향키는 SITL 미연결 시 fallback)
+            if (_sitlActive) return;
 
             switch (e.KeyCode)
             {
@@ -308,6 +600,13 @@ namespace Moble_Proj01.Form
             if (positionChanged)
             {
                 e.Handled = true;
+                _avoidanceEngine.UpdateWorldState(
+                    gMapControl1.Position.Lat,
+                    gMapControl1.Position.Lng,
+                    mainTrack,
+                    _ownSpeedMps,
+                    rtreeRoot);
+                UpdateTelemetryHud();
                 gMapControl1.Refresh();
             }
 
@@ -323,6 +622,38 @@ namespace Moble_Proj01.Form
         private void MapView_Load(object sender, EventArgs e)
         {
             dataForm = new Map_Data();
+            _avoidanceEngine.UpdateWorldState(
+                gMapControl1.Position.Lat,
+                gMapControl1.Position.Lng,
+                mainTrack,
+                _ownSpeedMps,
+                rtreeRoot);
+            _avoidanceEngine.Start();
+            _telemetryBridge.Start();
+            StartChatbotServer();
+
+            // Nearest-K 공유 메모리 (Webots supervisor 가 읽음), SITL MAVLink 수신, 100ms 추측 항법 타이머
+            try { _nearestShm = NearestSharedMemory.CreateWriter(); } catch { _nearestShm = null; }
+            _mavlink.Start();
+            _commander = new ArduPilotCommander(_mavlink);
+            _commander.Log += line => AppendChatLineSafe(line); // ACK/STATUSTEXT → 채팅 로그
+            LaunchCompanions(); // --all: SITL + Webots 도 이 앱이 띄우고, 앱 종료 시 같이 종료 (MapView.Launcher.cs)
+            _drTimer = new System.Windows.Forms.Timer { Interval = DeadReckoningIntervalMs };
+            _drTimer.Tick += (s, ev) => DeadReckoningTick();
+            _drTimer.Start();
+
+            // Webots(메인 3D) 가 뜨면 이 폼은 오른쪽 아래 미니맵으로 자동 전환. 더블클릭 = 전체창 ↔ 미니맵 토글
+            _minimapTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            _minimapTimer.Tick += (s, ev) => MinimapTick();
+            _minimapTimer.Start();
+            gMapControl1.MouseDoubleClick += (s, me) =>
+            {
+                if (_minimapMode) _minimapSuspended = true;
+                else if (_webotsHwnd != IntPtr.Zero || StartMinimap) _minimapSuspended = false;
+                MinimapTick();
+            };
+            this.FormClosing += (s, ev) => _minimapTimer?.Stop();
+            UpdateTelemetryHud();
 
             // 전투기 배경 누끼따기 (흰색 배경 제거), 
             // 흰색 배경을 투명처리 해주는 함수이므로, 누끼 따주는 작업 필수임. 그레이색이여도 아마 안됌
@@ -330,10 +661,32 @@ namespace Moble_Proj01.Form
             main.MakeTransparent(Color.White);
 
             // 비트맵 매인 객체 창 크기 기준 가로 50%, 세로 50%의 정확한 정중앙이라는 중심축 배치
+            gMapControl1.MouseClick += (s, me) =>
+            {
+                if ((ModifierKeys & Keys.Shift) == Keys.Shift && me.Button == MouseButtons.Left)
+                {
+                    var targetPt = gMapControl1.FromLocalToLatLng(me.X, me.Y);
+                    SetTargetCoordinates(targetPt.Lat, targetPt.Lng);
+                }
+            };
+
             gMapControl1.Paint += (s, pe) =>
             {
                 float flight_x = gMapControl1.Width / 2f;
                 float flight_y = gMapControl1.Height / 2f;
+
+                if (_targetLat.HasValue && _targetLng.HasValue)
+                {
+                    GPoint tgtLocal = gMapControl1.FromLatLngToLocal(new PointLatLng(_targetLat.Value, _targetLng.Value));
+                    using var routePen = new Pen(Color.FromArgb(200, 16, 185, 129), 2f)
+                    {
+                        DashStyle = System.Drawing.Drawing2D.DashStyle.Dash
+                    };
+                    using var tgtBrush = new SolidBrush(Color.FromArgb(220, 16, 185, 129));
+                    pe.Graphics.DrawLine(routePen, flight_x, flight_y, tgtLocal.X, tgtLocal.Y);
+                    pe.Graphics.FillEllipse(tgtBrush, tgtLocal.X - 6, tgtLocal.Y - 6, 12, 12);
+                    pe.Graphics.DrawEllipse(Pens.White, tgtLocal.X - 9, tgtLocal.Y - 9, 18, 18);
+                }
 
                 // 1. 0.3도 거리를 현재 줌 레벨에 맞는 화면 픽셀 범위로 계산 (시각화 목적)
                 PointLatLng mainPos = gMapControl1.Position;
@@ -341,6 +694,8 @@ namespace Moble_Proj01.Form
                 GPoint p1 = gMapControl1.FromLatLngToLocal(mainPos);
                 GPoint p2 = gMapControl1.FromLatLngToLocal(offsetPos);
                 float pixelRange = (float)Math.Abs(p2.X - p1.X);
+
+                DrawNearestOverlay(pe.Graphics, flight_x, flight_y);
 
                 pe.Graphics.TranslateTransform(flight_x, flight_y); // 중심축
 
@@ -398,6 +753,7 @@ namespace Moble_Proj01.Form
 
             foreach (var flight in candidateFlights)
             {
+                if (TestbedSurvivesCollision(flight, mainLat, mainLng)) continue; // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
                 if (Math.Abs(flight.Latitude - mainLat) < range && Math.Abs(flight.Longitude - mainLng) < range)
                 {
                     toRemoveKeys.Add(flight.icao24);
@@ -411,22 +767,17 @@ namespace Moble_Proj01.Form
             foreach (var key in toRemoveKeys)
             {
                 flight_Dict.Remove(key);
+                _tracker.Remove(key);      // 추측 항법 트랙도 제거
                 destroyedFlights.Add(key); // icao24 고유 키를 블랙리스트에 등록하여 영구 제외
             }
-            Score += toRemoveKeys.Count; //  프로퍼티 호출 score 누적 
+            Score += toRemoveKeys.Count; //  프로퍼티 호출 score 누적
 
-            // 4. 마커 동기화 및 화면 갱신
-            markerOverlay.Markers.Clear();
-            foreach (var flight in flight_Dict.Values)
-            {
-                PointLatLng point = new PointLatLng(flight.Latitude, flight.Longitude);
-                GMapMarker marker = new GMapMarkerRotated(point, others, (float)flight.TrueTrack);
-                marker.Tag = flight.icao24;
-                marker.ToolTipText = $"Callsign: {flight.Callsign}\nID: {flight.icao24}\nTrack: {flight.TrueTrack}°";
-                marker.ToolTipMode = MarkerTooltipMode.OnMouseOver;
-                markerOverlay.Markers.Add(marker);
-            }
-            gMapControl1.Refresh();
+            // 4. RTree 에서도 제거된 상태로 재빌드, 마커 동기화 및 화면 갱신
+            var root = new RTreeNode(new RTreeRect(-90, 90, -180, 180));
+            foreach (var flight in flight_Dict.Values) root.Insert(flight);
+            rtreeRoot = root;
+            SyncMarkers();
+            gMapControl1.Invalidate();
         }
 
 
@@ -446,6 +797,656 @@ namespace Moble_Proj01.Form
 
             //     @ 마우스 롤 아웃 시 휠 인식마다 10% 증가 
             //     @ 드래그 시, 파랑색 생기는 윈도 API
+        }
+
+        private void InitializeAiOverlayControls()
+        {
+            btnAutoMode = new Button
+            {
+                Text = StartInAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)",
+                Size = new Size(135, 32),
+                Location = new Point(this.ClientSize.Width - 275, 12),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = StartInAutoMode ? Color.FromArgb(14, 165, 233) : Color.FromArgb(71, 85, 105),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("맑은 고딕", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnAutoMode.FlatAppearance.BorderSize = 0;
+            btnAutoMode.Click += (s, e) => SetAutoMode(!_isAutoMode);
+
+            btnToggleChat = new Button
+            {
+                Text = "ATC CHATBOT",
+                Size = new Size(120, 32),
+                Location = new Point(this.ClientSize.Width - 132, 12),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = Color.FromArgb(16, 185, 129),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("맑은 고딕", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnToggleChat.FlatAppearance.BorderSize = 0;
+            btnToggleChat.Click += (s, e) =>
+            {
+                pnlChatbot.Visible = !pnlChatbot.Visible;
+                if (pnlChatbot.Visible)
+                {
+                    pnlChatbot.BringToFront();
+                    txtChatInput.Focus();
+                }
+            };
+
+            pnlTelemetryHud = new Panel
+            {
+                Size = new Size(330, 152),
+                Location = new Point(14, this.ClientSize.Height - 166),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Left,
+                BackColor = Color.FromArgb(220, 15, 23, 42)
+            };
+
+            lblHudSource = new Label
+            {
+                Text = "AUTOPILOT: ONNX_RL",
+                Location = new Point(10, 8),
+                Size = new Size(255, 18),
+                ForeColor = Color.FromArgb(56, 189, 248),
+                Font = new Font("Consolas", 9.5F, FontStyle.Bold),
+                BackColor = Color.Transparent
+            };
+            lblHudCoords = new Label
+            {
+                Text = "POS: 37.5665° N, 126.9780° E",
+                Location = new Point(10, 28),
+                Size = new Size(255, 18),
+                ForeColor = Color.White,
+                Font = new Font("Consolas", 9F),
+                BackColor = Color.Transparent
+            };
+            lblHudKinematics = new Label
+            {
+                Text = "HDG: 000.0° | SPD: 220 m/s",
+                Location = new Point(10, 48),
+                Size = new Size(255, 18),
+                ForeColor = Color.FromArgb(52, 211, 153),
+                Font = new Font("Consolas", 9F),
+                BackColor = Color.Transparent
+            };
+            lblHudCommand = new Label
+            {
+                Text = "RL CMD: ΔHDG +0.0° | ΔSPD +0.0",
+                Location = new Point(10, 68),
+                Size = new Size(275, 18),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+            lblHudTarget = new Label
+            {
+                Text = "TARGET: NONE (Shift+Click / Chat)",
+                Location = new Point(10, 88),
+                Size = new Size(275, 18),
+                ForeColor = Color.FromArgb(167, 243, 208),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+
+            lblHudSitl = new Label
+            {
+                Text = "OWN: KEYBOARD (SITL udp 14550 waiting)",
+                Location = new Point(10, 108),
+                Size = new Size(315, 18),
+                ForeColor = Color.FromArgb(251, 191, 36),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+            lblHudNearest = new Label
+            {
+                Text = "NEAREST-K: -",
+                Location = new Point(10, 128),
+                Size = new Size(315, 18),
+                ForeColor = Color.FromArgb(244, 114, 182),
+                Font = new Font("Consolas", 8.5F),
+                BackColor = Color.Transparent
+            };
+            pnlTelemetryHud.Controls.Add(lblHudSitl);
+            pnlTelemetryHud.Controls.Add(lblHudNearest);
+            pnlTelemetryHud.Controls.Add(lblHudSource);
+            pnlTelemetryHud.Controls.Add(lblHudCoords);
+            pnlTelemetryHud.Controls.Add(lblHudKinematics);
+            pnlTelemetryHud.Controls.Add(lblHudCommand);
+            pnlTelemetryHud.Controls.Add(lblHudTarget);
+
+            pnlChatbot = new Panel
+            {
+                Size = new Size(300, 220),
+                Location = new Point(this.ClientSize.Width - 312, 50),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right,
+                BackColor = Color.FromArgb(235, 15, 23, 42),
+                Visible = false
+            };
+
+            txtChatLog = new TextBox
+            {
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                Location = new Point(8, 8),
+                Size = new Size(284, 168),
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("맑은 고딕", 8.5F),
+                Text = "[ATC AI] 연결 포트: 18081 (Telemetry: 18080)\r\n질문을 입력하세요. (예: 현재 주변 위험 기체 알려줘)\r\n"
+            };
+
+            txtChatInput = new TextBox
+            {
+                Location = new Point(8, 184),
+                Size = new Size(216, 26),
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("맑은 고딕", 9F)
+            };
+            txtChatInput.KeyDown += async (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    await SendChatQueryAsync();
+                }
+            };
+
+            btnChatSend = new Button
+            {
+                Text = "SEND",
+                Location = new Point(230, 183),
+                Size = new Size(62, 26),
+                BackColor = Color.FromArgb(14, 165, 233),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("맑은 고딕", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnChatSend.FlatAppearance.BorderSize = 0;
+            btnChatSend.Click += async (s, e) => await SendChatQueryAsync();
+
+            pnlChatbot.Controls.Add(txtChatLog);
+            pnlChatbot.Controls.Add(txtChatInput);
+            pnlChatbot.Controls.Add(btnChatSend);
+
+            this.Controls.Add(btnAutoMode);
+            this.Controls.Add(btnToggleChat);
+            this.Controls.Add(pnlTelemetryHud);
+            this.Controls.Add(pnlChatbot);
+
+            btnAutoMode.BringToFront();
+            btnToggleChat.BringToFront();
+            pnlTelemetryHud.BringToFront();
+            InitializeCompactControls();
+        }
+
+        private void AvoidanceEngine_OnCommandComputed(object? sender, AvoidanceCommand cmd)
+        {
+            if (!_isAutoMode || cmd.ActiveSource == "MANUAL")
+                return;
+
+            if (IsDisposed || !IsHandleCreated)
+                return;
+
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed || !_isAutoMode)
+                    return;
+
+                _lastCommand = cmd;
+                if (_sitlActive)
+                {
+                    // SITL 연결 시: RL 출력 → ArduPilot GUIDED 속도/방위 명령 (위치는 ArduPilot 이 비행해서 결정).
+                    // 이륙·GUIDED 상태에서만 보냄 (RL 이 스스로 시동/모드 변경은 하지 않음), 2 Hz 제한.
+                    var snap = _avoidanceEngine.GetSnapshot();
+                    bool hasGoal = snap.TargetLat.HasValue; // 채팅/18080 /params 어느 쪽 목적지든
+                    // 목적지 방위 + (주변 기체가 있을 때만) RL 회피 오프셋 — 빈 하늘에서 RL 의 고정 선회가 드론을 돌리지 않게
+                    bool trafficNear = snap.CpaAlerts.Count > 0;
+                    string? skip = _commander.TrySendAvoidance(cmd, DateTime.UtcNow, hasGoal, snap.TargetLat, snap.TargetLng, trafficNear);
+                    if (skip != null && skip != "rate" && skip != _lastUplinkSkip && skip != "link" && skip != "no goal")
+                        AppendChatLineSafe($"[SITL] RL 명령 대기: {skip} (이륙 완료 후 GUIDED 에서 적용)");
+                    if (skip != "rate") _lastUplinkSkip = skip ?? "";
+                    UpdateTelemetryHud();
+                    return;
+                }
+                if (cmd.ActiveSource == "GOAL_REACHED")
+                {
+                    UpdateTelemetryHud();
+                    return;
+                }
+
+                double newHeading = ((mainTrack + cmd.DeltaHeadingDeg) % 360.0 + 360.0) % 360.0;
+                double newSpeed = Math.Clamp(_ownSpeedMps + cmd.DeltaSpeedMps, AvoidanceEngine.MinOwnSpeedMps, AvoidanceEngine.MaxOwnSpeedMps);
+                double rad = newHeading * Math.PI / 180.0;
+                double stepKm = (newSpeed / 1000.0) * AutoStepSeconds;
+                double cosLat = Math.Max(0.1, Math.Cos(gMapControl1.Position.Lat * Math.PI / 180.0));
+                double newLat = gMapControl1.Position.Lat + (stepKm * Math.Cos(rad)) / 111.0;
+                double newLng = gMapControl1.Position.Lng + (stepKm * Math.Sin(rad)) / (111.0 * cosLat);
+
+                mainTrack = (float)newHeading;
+                _ownSpeedMps = newSpeed;
+                gMapControl1.Position = new PointLatLng(newLat, newLng);
+
+                _avoidanceEngine.UpdateWorldState(newLat, newLng, mainTrack, _ownSpeedMps, rtreeRoot);
+                UpdateTelemetryHud();
+                gMapControl1.Refresh();
+                Bumffercar();
+            }));
+        }
+
+        private void UpdateTelemetryHud()
+        {
+            if (lblHudSource == null || IsDisposed)
+                return;
+
+            lblHudCoords.Text = $"POS: {gMapControl1.Position.Lat:F4}° N, {gMapControl1.Position.Lng:F4}° E";
+            lblHudKinematics.Text = $"HDG: {mainTrack:000.0}° | SPD: {_ownSpeedMps:F0} m/s";
+
+            if (lblHudSitl != null)
+            {
+                var s = _sitlActive ? _mavlink.Latest : null;
+                lblHudSitl.Text = s != null
+                    ? $"OWN: SITL alt {s.RelAltM:F0}m baro {(s.BaroTempC.HasValue ? s.BaroTempC.Value.ToString("F1") : "-")}°C bat {(s.BatteryV.HasValue ? s.BatteryV.Value.ToString("F1") : "-")}V"
+                    : _mavlink.IsListening ? $"OWN: KEYBOARD (SITL udp {_mavlink.BindEndPoint.Port} waiting)" : "OWN: KEYBOARD (MAVLink port busy)";
+                var near = _lastNearest;
+                string first = near.Count > 0 ? $" 1st {near[0].Flight.Callsign} {near[0].DistanceKm:F1}km {near[0].Flight.SynthTempC:F0}°C[SYNTH]" : "";
+                lblHudNearest.Text = $"NEAREST-K: {near.Count}/{_nearestSelector.K} trk {_tracker.Count}{(_nearestShm != null ? " shm" : "")}{first}";
+            }
+            UpdateFlightIndicator(); // 비행 상태 표시(이륙/비행/착륙, 표시 전용) + 미니맵 2줄 HUD
+
+            if (!_isAutoMode)
+            {
+                lblHudSource.Text = "AUTOPILOT: MANUAL";
+                lblHudSource.ForeColor = Color.FromArgb(148, 163, 184);
+                lblHudCommand.Text = "RL CMD: ΔHDG +0.0° | ΔSPD +0.0";
+                return;
+            }
+
+            if (_lastCommand != null)
+            {
+                lblHudSource.Text = $"AUTOPILOT: {_lastCommand.ActiveSource}";
+                lblHudSource.ForeColor = _lastCommand.ActiveSource switch
+                {
+                    "HARD_INTERLOCK" => Color.FromArgb(248, 113, 113),
+                    "GOAL_REACHED" => Color.FromArgb(52, 211, 153),
+                    "ONNX_RL+GOAL" => Color.FromArgb(56, 189, 248),
+                    "ONNX_RL" => Color.FromArgb(56, 189, 248),
+                    _ => Color.FromArgb(52, 211, 153)
+                };
+                lblHudCommand.Text = $"RL CMD: ΔHDG {_lastCommand.DeltaHeadingDeg:+0.0;-0.0;+0.0}° | ΔSPD {_lastCommand.DeltaSpeedMps:+0.0;-0.0;+0.0}";
+            }
+
+            if (_targetLat.HasValue && _targetLng.HasValue)
+            {
+                double cosLat = Math.Max(0.1, Math.Cos(gMapControl1.Position.Lat * Math.PI / 180.0));
+                double dy = (_targetLat.Value - gMapControl1.Position.Lat) * 111.0;
+                double dx = (_targetLng.Value - gMapControl1.Position.Lng) * 111.0 * cosLat;
+                double distKm = Math.Sqrt(dx * dx + dy * dy);
+                lblHudTarget.Text = $"TARGET: {_targetLat.Value:F2}, {_targetLng.Value:F2} ({distKm:F1} km)";
+            }
+            else
+            {
+                lblHudTarget.Text = "TARGET: NONE (Shift+Click / Chat)";
+            }
+        }
+
+        private void SetTargetCoordinates(double lat, double lng)
+        {
+            _targetLat = lat;
+            _targetLng = lng;
+            _avoidanceEngine.TryUpdateParams(null, null, out _, targetLat: lat, targetLng: lng);
+            UpdateTelemetryHud();
+            gMapControl1.Refresh();
+        }
+
+        private void ClearTargetCoordinates()
+        {
+            _targetLat = null;
+            _targetLng = null;
+            _avoidanceEngine.TryUpdateParams(null, null, out _, clearTarget: true);
+            UpdateTelemetryHud();
+            gMapControl1.Refresh();
+        }
+
+        private async Task SendChatQueryAsync()
+        {
+            string query = txtChatInput.Text.Trim();
+            if (string.IsNullOrEmpty(query))
+                return;
+
+            txtChatInput.Clear();
+            txtChatLog.AppendText($"\r\n[YOU] {query}\r\n");
+            btnChatSend.Enabled = false;
+
+            try
+            {
+                // 비행 명령(이륙/착륙/귀환/정지/이동)은 챗봇 서버 상태와 무관하게 앱이 직접 ArduPilot 으로 보냄
+                if (await TryHandleFlightCommandAsync(query))
+                    return;
+
+                string payload = JsonSerializer.Serialize(new { query });
+                HttpResponseMessage? resp = null;
+                Exception? lastConnEx = null;
+
+                for (int attempt = 0; attempt < 6; attempt++)
+                {
+                    try
+                    {
+                        using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                        resp = await _chatHttpClient.PostAsync("http://127.0.0.1:18081/chat", content);
+                        lastConnEx = null;
+                        break;
+                    }
+                    catch (HttpRequestException ex)
+                    {
+                        lastConnEx = ex;
+                        if (attempt == 0)
+                            StartChatbotServer();
+                        await Task.Delay(500);
+                    }
+                }
+
+                if (resp == null)
+                {
+                    txtChatLog.AppendText($"[ATC:OFFLINE] 챗봇 서버(18081) 연결 실패: {lastConnEx?.Message}\r\n");
+                    HandleOfflineChatCommandAndTelemetry(query);
+                    return;
+                }
+
+                using (resp)
+                {
+                    string body = await resp.Content.ReadAsStringAsync();
+                    using var doc = JsonDocument.Parse(body);
+                    if (resp.IsSuccessStatusCode && doc.RootElement.TryGetProperty("summary", out var sumProp))
+                    {
+                        string risk = doc.RootElement.TryGetProperty("risk_level", out var rProp) ? rProp.GetString() ?? "NORMAL" : "NORMAL";
+                        txtChatLog.AppendText($"[ATC:{risk}] {sumProp.GetString()}\r\n");
+                    }
+                    else if ((int)resp.StatusCode == 503)
+                    {
+                        HandleOfflineChatCommandAndTelemetry(query);
+                    }
+                    else
+                    {
+                        string err = doc.RootElement.TryGetProperty("message", out var mProp) ? mProp.GetString() ?? body : body;
+                        txtChatLog.AppendText($"[ATC:ERR] {err}\r\n");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                txtChatLog.AppendText($"[ATC:ERR] {ex.Message}\r\n");
+            }
+            finally
+            {
+                btnChatSend.Enabled = true;
+            }
+        }
+
+        /// <summary>UI-thread-safe chat log line (commander events arrive on the MAVLink receive thread).</summary>
+        private void AppendChatLineSafe(string line)
+        {
+            if (IsDisposed || !IsHandleCreated || txtChatLog == null) return;
+            try { BeginInvoke(new Action(() => { if (!IsDisposed) txtChatLog.AppendText(line + "\r\n"); })); }
+            catch (InvalidOperationException) { }
+        }
+
+        /// <summary>
+        /// 비행 명령 → ArduPilot (SITL). 처리했으면 true.
+        ///   이륙 [고도m] / takeoff · 착륙 / land · 귀환 / 복귀 / rtl · 정지 / 호버 / hold
+        ///   이동 / goto + 도시명 또는 "위도 경도" (AUTO 모드면 RL 목적지로 넘겨 회피하며 비행)
+        /// </summary>
+        private async Task<bool> TryHandleFlightCommandAsync(string query)
+        {
+            string? result = await ExecuteFlightCommandAsync(query);
+            if (result == null) return false;
+            txtChatLog.AppendText($"[SITL] {result}\r\n");
+            return true;
+        }
+
+        /// <summary>Runs a flight command (UI thread). Returns the result line, or null if the text is not a flight command.</summary>
+        private async Task<string?> ExecuteFlightCommandAsync(string query)
+        {
+            var kind = FlightCommandParser.Parse(query, out double? number, out (double Lat, double Lng)? target);
+            if (kind == FlightCommandKind.None) return null;
+
+            if (!_commander.CanCommand)
+                return "ArduPilot 미연결: 비행 명령을 보내지 않았습니다. (scripts\\run_sitl_windows.ps1 실행)";
+
+            string result;
+            switch (kind)
+            {
+                case FlightCommandKind.Takeoff:
+                    txtChatLog.AppendText("[SITL] 이륙 시퀀스: GUIDED → 시동 → 이륙 ...\r\n");
+                    result = await _commander.TakeoffAsync(number ?? 30.0);
+                    break;
+                case FlightCommandKind.Land: result = await _commander.LandAsync(); break;
+                case FlightCommandKind.Rtl: result = await _commander.RtlAsync(); break;
+                case FlightCommandKind.Hold: result = await _commander.HoldAsync(); break;
+                case FlightCommandKind.Goto when target.HasValue:
+                    if (_isAutoMode)
+                    {
+                        // AUTO: RL 이 목적지로 향하면서 회피 → TrySendAvoidance 가 속도 명령으로 비행
+                        SetTargetCoordinates(target.Value.Lat, target.Value.Lng);
+                        result = $"AUTO: RL 목적지 ({target.Value.Lat:F5}, {target.Value.Lng:F5}) 설정, 회피하며 이동합니다.";
+                    }
+                    else result = await _commander.GotoAsync(target.Value.Lat, target.Value.Lng, number);
+                    break;
+                default:
+                    result = "이동할 위치를 찾지 못했습니다. 예) '이동 37.5670 126.9790' 또는 '이동 서울'";
+                    break;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// POST /command (18080, loopback): same text commands as the chat box. Runs on the UI thread.
+        /// Flight commands → ArduPilot and the reply is the result line; other text → local ATC handler (chat log).
+        /// </summary>
+        private Task<string> HandleBridgeCommandAsync(string text)
+        {
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (IsDisposed || !IsHandleCreated) { tcs.SetResult("app not ready"); return tcs.Task; }
+            BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    if (text.StartsWith("keys:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // held flight keys in the Webots 3D view (manual stick), no chat log: it repeats every 0.3 s
+                        SetWebotsKeys(text.Substring(5));
+                        tcs.TrySetResult("ok");
+                        return;
+                    }
+                    if (text.StartsWith("key:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // hotkeys from the Webots 3D view (nearest_supervisor.py keyboard → POST /command)
+                        tcs.TrySetResult(await RunHotkeyAsync(text.Substring(4).Trim().ToLowerInvariant()));
+                        return;
+                    }
+                    txtChatLog.AppendText($"\r\n[BRIDGE] {text}\r\n");
+                    string? r = await ExecuteFlightCommandAsync(text);
+                    if (r != null)
+                    {
+                        txtChatLog.AppendText($"[SITL] {r}\r\n");
+                        tcs.TrySetResult(r);
+                        return;
+                    }
+                    HandleOfflineChatCommandAndTelemetry(text);
+                    tcs.TrySetResult("처리됨 (앱 채팅 로그 참고)");
+                }
+                catch (Exception ex) { tcs.TrySetResult("error: " + ex.Message); }
+            }));
+            return tcs.Task;
+        }
+
+        private void SetAutoMode(bool isAuto)
+        {
+            _isAutoMode = isAuto;
+            btnAutoMode.Text = _isAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
+            btnAutoMode.BackColor = _isAutoMode
+                ? Color.FromArgb(14, 165, 233)
+                : Color.FromArgb(71, 85, 105);
+            _avoidanceEngine.TryUpdateParams(null, _isAutoMode ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
+            UpdateTelemetryHud();
+        }
+
+        private void HandleOfflineChatCommandAndTelemetry(string query)
+        {
+            string lower = query.ToLowerInvariant();
+
+            if (TryHandleTestbedCommand(query)) return; // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
+
+            if (lower.Contains("수동") || lower.Contains("manual"))
+            {
+                SetAutoMode(false);
+                txtChatLog.AppendText("[ATC:LOCAL] MANUAL (0) 모드로 전환했습니다.\r\n");
+                return;
+            }
+
+            if (lower.Contains("자동") || lower.Contains("auto"))
+            {
+                SetAutoMode(true);
+                txtChatLog.AppendText("[ATC:LOCAL] AUTO (1) 강화학습 모드로 전환했습니다.\r\n");
+                return;
+            }
+
+            if (lower.Contains("해제") || lower.Contains("취소") || lower.Contains("clear"))
+            {
+                ClearTargetCoordinates();
+                txtChatLog.AppendText("[ATC:LOCAL] 목적지 좌표를 해제했습니다.\r\n");
+                return;
+            }
+
+            foreach (var city in FlightCommandParser.Cities)
+            {
+                if (query.Contains(city.Name))
+                {
+                    SetTargetCoordinates(city.Lat, city.Lng);
+                    txtChatLog.AppendText($"[ATC:LOCAL] 목적지를 {city.Name} ({city.Lat:F4}, {city.Lng:F4})로 설정했습니다. 회피 비행 시작!\r\n");
+                    return;
+                }
+            }
+
+            var coordMatches = Regex.Matches(query, @"-?\d+(?:\.\d+)?");
+            if (coordMatches.Count >= 2 &&
+                double.TryParse(coordMatches[0].Value, out double parsedLat) &&
+                double.TryParse(coordMatches[1].Value, out double parsedLng) &&
+                Math.Abs(parsedLat) <= 90.0 && Math.Abs(parsedLng) <= 180.0)
+            {
+                SetTargetCoordinates(parsedLat, parsedLng);
+                txtChatLog.AppendText($"[ATC:LOCAL] 목적지 좌표를 ({parsedLat:F4}, {parsedLng:F4})로 설정했습니다. 회피 비행 시작!\r\n");
+                return;
+            }
+
+            if (lower.Contains("안전") || lower.Contains("회피") || lower.Contains("거리") || lower.Contains("safety") || lower.Contains("km"))
+            {
+                var m = Regex.Match(query, @"(\d+(?:\.\d+)?)");
+                if (m.Success && double.TryParse(m.Groups[1].Value, out double km))
+                {
+                    bool ok = _avoidanceEngine.TryUpdateParams(km, null, out string msg);
+                    txtChatLog.AppendText(ok
+                        ? $"[ATC:LOCAL] 안전 회피 반경을 {km:F1}km로 변경했습니다. ({msg})\r\n"
+                        : $"[ATC:LOCAL] 변경 실패: {msg}\r\n");
+                    return;
+                }
+            }
+
+            var snap = _avoidanceEngine.GetSnapshot();
+            txtChatLog.AppendText(
+                $"[ATC:LOCAL] 모드={snap.Mode} ({snap.LastCommand.ActiveSource}, {snap.LastCommand.InferenceMs:F1}ms), " +
+                $"안전반경={snap.SafetyKm:F1}km, 위치=({snap.OwnLat:F4}, {snap.OwnLng:F4}), " +
+                $"주변={snap.NearbyAircraft.Count}기, CPA경보={snap.CpaAlerts.Count}건\r\n");
+
+            foreach (var alert in snap.CpaAlerts.Take(3))
+            {
+                string tag = alert.InterlockTriggered ? "CRITICAL" : "ADVISORY";
+                txtChatLog.AppendText(
+                    $"  - [경보:{tag}] {alert.Callsign} ({alert.Icao24}) 거리={alert.CurrentDistKm:F1}km, CPA={alert.CpaDistKm:F1}km\r\n");
+            }
+
+            foreach (var f in snap.NearbyAircraft.Take(3))
+            {
+                txtChatLog.AppendText(
+                    $"  - [주변] {f.Callsign} ({f.icao24}) ({f.Latitude:F3}, {f.Longitude:F3}) HDG={f.TrueTrack:F0}° SPD={f.Velocity:F0}m/s\r\n");
+            }
+        }
+
+        private void StartChatbotServer()
+        {
+            try
+            {
+                using (var probe = new TcpClient())
+                {
+                    if (probe.ConnectAsync("127.0.0.1", 18081).Wait(250))
+                    {
+                        return; // 이미 실행 중
+                    }
+                }
+            }
+            catch { }
+
+            string? repoRoot = FindRepoRootWithChatbot();
+            if (repoRoot == null)
+                return;
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "python",
+                    Arguments = "-m uvicorn chatbot.app:app --host 127.0.0.1 --port 18081",
+                    WorkingDirectory = repoRoot,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false
+                };
+                psi.Environment["MOBLE_PARENT_PID"] = Environment.ProcessId.ToString(); // chatbot exits when the app is gone
+                _chatbotProcess = Process.Start(psi);
+                if (_chatbotProcess != null) Job?.Assign(_chatbotProcess); // 앱이 강제 종료돼도 같이 종료 (고아 uvicorn 방지)
+            }
+            catch
+            {
+                // Python 미설치 시에도 Fast Loop 비행은 정상 동작
+            }
+        }
+
+        private void StopChatbotServer()
+        {
+            try
+            {
+                if (_chatbotProcess != null && !_chatbotProcess.HasExited)
+                {
+                    _chatbotProcess.Kill(entireProcessTree: true);
+                }
+                _chatbotProcess?.Dispose();
+                _chatbotProcess = null;
+            }
+            catch { }
+        }
+
+        private static string? FindRepoRootWithChatbot()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "chatbot", "app.py")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+            return null;
         }
     }
 
@@ -612,9 +1613,12 @@ namespace Moble_Proj01.Form
     // -------------------------------------------------------------
     public class KuzmoMapControl : GMapControl
     {
+        /// <summary>false = skip the full-frame ColorMatrix pass (minimap mode saves a bitmap alloc + filter per paint).</summary>
+        public bool FilterEnabled { get; set; } = true;
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            if (this.Width <= 0 || this.Height <= 0)
+            if (!FilterEnabled || this.Width <= 0 || this.Height <= 0)
             {
                 base.OnPaint(e);
                 return;
