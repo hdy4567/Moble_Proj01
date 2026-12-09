@@ -30,6 +30,7 @@ SENSOR_URL = "http://127.0.0.1:18080/sensor"
 HUD_DIST = 12.0          # HUD boxes are drawn on the line of sight, this far from the camera
 POST_PERIOD_S = 0.2
 TESTBED_DEF = "TESTBED"
+HINT_TEXT = "T를 눌러, 기체를 확인하세요"
 
 
 def _box_node(i: int) -> str:
@@ -103,6 +104,9 @@ class ThermalSensor:
             self.testbed = {"node": tb, "trans": tb.getField("translation"), "rot": tb.getField("rotation"),
                             "rec": tb.getField("recognitionColors"), "t0": None, "temp_c": 45.0}
         self._clear_display()
+        # owner order 2026-12-09: fixed hint under the thermal camera window (top-left, ~0.22 of the view height).
+        # labels do not use Webots' fallback fonts, so name the bundled font that has Hangul (resources/fonts/Code2000.ttf)
+        sup.setLabel(1, HINT_TEXT, 0.01, 0.23, 0.07, 0x30FF30, 0.0, "Code2000")
 
     # ------------------------------------------------------------------ world -> sensor picture
     def _cam_pose(self):
