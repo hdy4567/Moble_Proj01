@@ -67,7 +67,9 @@ namespace Moble_Proj01.Form
         private static readonly HttpClient _chatHttpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         private Process? _chatbotProcess;
         private double _ownSpeedMps = 220.0;
-        private bool _isAutoMode = true;
+        /// <summary>Owner decision 2026-12-09: the app always starts in MANUAL; AUTO only by the A key / AUTO button / chat.</summary>
+        public const bool StartInAutoMode = false;
+        private bool _isAutoMode = StartInAutoMode;
         private AvoidanceCommand? _lastCommand;
         private const double AutoStepSeconds = 0.5;
 
@@ -799,11 +801,11 @@ namespace Moble_Proj01.Form
         {
             btnAutoMode = new Button
             {
-                Text = "MODE: AUTO (1)",
+                Text = StartInAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)",
                 Size = new Size(135, 32),
                 Location = new Point(this.ClientSize.Width - 275, 12),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                BackColor = Color.FromArgb(14, 165, 233),
+                BackColor = StartInAutoMode ? Color.FromArgb(14, 165, 233) : Color.FromArgb(71, 85, 105),
                 ForeColor = Color.White,
                 FlatStyle = FlatStyle.Flat,
                 Font = new Font("맑은 고딕", 9F, FontStyle.Bold),

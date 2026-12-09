@@ -82,7 +82,7 @@ try {
     $summary.takeoff_ok = [bool]$o
     if ($o) { $summary.takeoff_alt_gain_m = [math]::Round($o.alt_m - $homeOwn.alt_m, 1) }
 
-    # 5. GUIDED go-to ~200 m north (MANUAL mode = position target; the app starts in AUTO)
+    # 5. GUIDED go-to ~200 m north (MANUAL mode = position target; the app starts in MANUAL, this keeps the step explicit)
     $summary.manual_reply_1 = Send-Cmd "수동"
     $gLat = [math]::Round($homeOwn.lat + 0.0018, 6); $gLng = $homeOwn.lng
     $summary.goto_reply = Send-Cmd "이동 $gLat $gLng"

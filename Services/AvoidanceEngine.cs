@@ -84,7 +84,7 @@ namespace Moble_Proj01.Services
         private double _safetyKm = 5.0;
         private double? _targetLat;
         private double? _targetLng;
-        private AvoidanceMode _mode = AvoidanceMode.Auto;
+        private AvoidanceMode _mode = AvoidanceMode.Manual; // MANUAL by default; AUTO only when the owner switches it on
         private AvoidanceProfile _profile = AvoidanceProfile.AircraftDefault;
 
         /// <summary>Vehicle scale (aircraft / drone). Setting it also resets the safety radius to the profile default.</summary>

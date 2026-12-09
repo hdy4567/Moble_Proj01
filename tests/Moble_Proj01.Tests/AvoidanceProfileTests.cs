@@ -69,6 +69,7 @@ public class AvoidanceProfileTests
     {
         var e = new AvoidanceEngine(); // committed ONNX model next to the test dll
         e.Profile = p;
+        e.TryUpdateParams(null, AvoidanceMode.Auto, out _); // the engine starts in MANUAL; these tests exercise AUTO
         e.UpdateWorldState(lat, lng, 90.0, spd, new RTreeNode(new RTreeRect(-90, 90, -180, 180)));
         return e;
     }
@@ -119,5 +120,15 @@ public class AvoidanceProfileTests
         // +3 m/s from the RL = the top of the drone range -> x1.5 cruise
         var (_, spd) = ArduPilotCommander.GoalVelocity(90, 1000, 0, 3.0, 8.0, 15.0, c.MaxDeltaSpeedMps);
         Assert.Equal(12.0, spd, 6);
+    }
+
+    [Fact]
+    public void DefaultMode_IsManual_AppAndEngine()
+    {
+        Assert.False(Moble_Proj01.Form.MapView.StartInAutoMode);
+        using var e = new AvoidanceEngine();
+        Assert.Equal(AvoidanceMode.Manual, e.GetSnapshot().Mode);
+        e.TryUpdateParams(null, null, out _, 37.60, 126.978); // a goal alone must not start AUTO
+        Assert.Equal("MANUAL", e.StepOnce().ActiveSource);
     }
 }
