@@ -19,7 +19,12 @@ SITL ──MAVLink UDP 14550──► MavlinkOwnship ─────────
                                                     │
                                                     ▼
                          Webots supervisor (Python) ──► pooled jets in the Mavic world
+
+chat box / POST :18080/command ──► FlightCommandParser ──► ArduPilotCommander ──MAVLink──► SITL (GUIDED)
+RL avoidance (AUTO, goal set) ──────────────────────────────►┘   (velocity + yaw, 2 Hz)
 ```
+
+Roles: the app is the brain, ArduPilot flies the drone, and Webots only draws.
 
 ## 1. Dead reckoning (`Services/DeadReckoning.cs`)
 
@@ -59,16 +64,70 @@ The C# and Python versions give the same value; a test checks this.
 The app decodes `HEARTBEAT`, `GLOBAL_POSITION_INT`, `ATTITUDE`, `SCALED_PRESSURE` and
 `BATTERY_STATUS`/`SYS_STATUS` (MAVLink v1 and v2) on UDP `127.0.0.1:14550`. Override the address and
 port with `MOBLE_MAVLINK_BIND` and `MOBLE_MAVLINK_PORT`. The app sends `REQUEST_DATA_STREAM` on the
-first heartbeat. While SITL is connected, the arrow keys and RL movement are disabled. If the link is
-silent for 3 s, the app falls back to keyboard control.
+first heartbeat. While SITL is connected, the arrow keys no longer move the own aircraft; the app flies it
+through ArduPilot instead (below). If the link is silent for 3 s, the app falls back to keyboard control.
+
+### Commanding ArduPilot from the app (`Services/ArduPilotCommander.cs`)
+
+Commands go back over the same UDP socket, to the endpoint the autopilot talks from. The app sends them
+as a ground station (system 255, component 190) and adds a GCS heartbeat at 1 Hz. Every command uses
+GUIDED mode, and each step is confirmed by `COMMAND_ACK` or by the mode in the autopilot heartbeat.
+ArduPilot `STATUSTEXT` messages (PreArm, Arming motors, …) appear in the chat log.
+
+| Chat text (or `POST :18080/command {"text": ...}`) | What is sent |
+| --- | --- |
+| `이륙 [m]` / `takeoff [m]` (default 30 m) | `SET_MODE` GUIDED, then arm (retried while the EKF initialises), then `NAV_TAKEOFF` |
+| `이동 <lat> <lng> [m]` / `이동 서울`, in MANUAL | `SET_POSITION_TARGET_GLOBAL_INT` (position) |
+| `이동 …`, in AUTO | becomes the RL goal; the RL output is sent as velocity + yaw at 2 Hz |
+| `정지` / `hold` | position target = current position (hover) |
+| `착륙` / `land`, `귀환` / `복귀` / `rtl` | `SET_MODE` LAND or RTL |
+
+Flight commands are handled by the app before the chatbot server, so they work offline too. Other text
+goes to the chatbot as before.
+
+The RL engine was built for aircraft: speeds of 60–350 m/s and a 2 km goal radius. Its output is
+therefore mapped to drone speeds as follows:
+
+* heading = current heading + the RL heading delta;
+* speed = cruise 8 m/s × 0.5–1.5, following the RL speed delta, capped at 12 m/s.
+
+Safety limits (environment variable in brackets):
+
+* Nothing is sent unless the autopilot heartbeat is fresh (under 3 s).
+* RL commands are sent only when the drone is armed, above 2 m and in GUIDED. RL never arms the drone or
+  changes its mode, so a mode set by the pilot or ArduPilot (LAND, RTL, LOITER, …) is never overridden.
+* RL is held off during take-off until 90 % of the target altitude, because its zero vertical speed would
+  stop the climb.
+* RL sends nothing when there is no goal and no hard interlock, so the drone hovers instead of cruising.
+* Take-off altitude is capped at 120 m (`MOBLE_SITL_MAX_ALT_M`).
+* Speed is capped at 12 m/s (`MOBLE_SITL_MAX_SPEED`); cruise speed is 8 m/s (`MOBLE_SITL_CRUISE`).
+* A go-to farther than 50 km is refused (`MOBLE_SITL_MAX_GOTO_KM`).
+* `POST /command` listens on 127.0.0.1 only and accepts at most 200 characters.
 
 **Windows (tested):** runs the native ArduCopter SITL build (Cygwin). It downloads to
 `%LOCALAPPDATA%\Moble_Proj01\sitl`, outside the repository.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\run_sitl_windows.ps1        # serial0 -> 14550 (app), serial1 -> 14551
-python scripts\sitl_fly_demo.py --radius 120 --alt 30 --speed 8               # GUIDED, arm, take-off, square
+# the app flies it: type "이륙" in the chat box, or
+Invoke-RestMethod -Method Post http://127.0.0.1:18080/command -ContentType "application/json; charset=utf-8" `
+  -Body ([Text.Encoding]::UTF8.GetBytes('{"text":"이륙 30"}'))
+# full check with the app as the only commander (no fly-demo script), evidence in bench_out\uplink
+powershell -ExecutionPolicy Bypass -File scripts\run_uplink_e2e.ps1
 ```
+
+Port 14551 stays free for a ground-station program (QGroundControl or Mission Planner) or for
+`scripts/sitl_fly_demo.py`, which flies a test pattern on its own.
+
+**Uplink run (2026-12-09, `run_uplink_e2e.ps1`, the app was the only commander):**
+
+| Step | Result |
+| --- | --- |
+| `이륙 30` | accepted once the EKF was ready (33 s after the command), then +28.0 m in 16 s with 0 m horizontal drift |
+| `수동`, then `이동` 200 m north | within 15 m of the point after 21.5 s (14.4 m) |
+| `자동`, then `이동` with a goal 3 km east | over 40 s: closed 285 m at 7.22 m/s, track 88° against a goal bearing of 91.1° |
+| `정지` | 0.15 m/s after 8 s |
+| `착륙` | landed (back within 1.5 m of home altitude) after 31 s |
 
 **WSL Ubuntu (scripts provided, not run here):** WSL needs a one-time install from an
 administrator PowerShell, followed by a reboot:
@@ -207,6 +266,10 @@ The tests cover:
 * nearest-K selection and hysteresis;
 * shared memory, including a Python cross-read and the half-written-block case;
 * MAVLink frames, checked against pymavlink reference bytes;
+* the uplink: command encoders against pymavlink bytes, COMMAND_ACK and STATUSTEXT parsing, the chat
+  command parser, the RL-to-velocity mapping, `POST /command` with a UTF-8 Korean body, and a UDP
+  loopback against a fake autopilot (mode change, ACK wait, the take-off, GUIDED and no-goal conditions,
+  the go-to distance limit);
 * the thermal colormap and the minimap dock position;
 * the scale rule, LOD, pooling, dirty flags, time slicing, fade-in and interpolation;
 * the billboard tilt;
