@@ -446,7 +446,12 @@ public class ArduPilotUplinkTests
     [InlineData(System.Windows.Forms.Keys.Space, ManualKeys.Up)]
     [InlineData(System.Windows.Forms.Keys.X, ManualKeys.Down)]
     [InlineData(System.Windows.Forms.Keys.Up, ManualKeys.Forward)]
-    [InlineData(System.Windows.Forms.Keys.Down, ManualKeys.Back)]
+    [InlineData(System.Windows.Forms.Keys.Down, ManualKeys.None)]  // owner 2026-12-09: Down = look down (3D view), no back key
+    [InlineData(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Enter, ManualKeys.Down)]
+    [InlineData(System.Windows.Forms.Keys.Enter, ManualKeys.None)]
+    [InlineData(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Shift | System.Windows.Forms.Keys.Enter, ManualKeys.Down)] // Shift ok, like Webots
+    [InlineData(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Alt | System.Windows.Forms.Keys.Enter, ManualKeys.None)]
+    [InlineData(System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.X, ManualKeys.None)]
     [InlineData(System.Windows.Forms.Keys.Left, ManualKeys.YawLeft)]
     [InlineData(System.Windows.Forms.Keys.Right, ManualKeys.YawRight)]
     [InlineData(System.Windows.Forms.Keys.A, ManualKeys.None)]

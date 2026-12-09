@@ -39,6 +39,7 @@ from sim3d.colormap import temp_to_rgb  # noqa: E402
 from sim3d import scaling  # noqa: E402
 from sim3d import jet_model  # noqa: E402
 from sim3d import keymap  # noqa: E402
+from sim3d import view_tilt  # noqa: E402
 
 try:
     import psutil  # optional, only for --bench
@@ -55,7 +56,7 @@ def aircraft_node(i: int) -> str:
 MAP_HALF = 180.0       # the stock Mavic floor is 400 m x 400 m
 AIRCRAFT_MIN_Z = 25.0  # jets stay above the stock trees (max 12 m) and buildings
 SYNTH_HOVER_M = 30.0   # synthetic source: own drone hovers this high above its home
-CHASE_BACK, CHASE_UP, CHASE_PITCH, CHASE_TAU = 3.0, 0.5, -0.10, 0.4  # chase camera (m, m, rad, s)
+CHASE_BACK, CHASE_UP, CHASE_TAU = 3.0, 0.5, 0.4  # chase camera (m, m, s); pitch: sim3d/view_tilt.py (Down = look down)
 DRAW_DIST = 450.0    # fog visibility range = draw distance (trees, roads and jets fade out by here)
 FAR_CLIP = 2000.0    # far clip plane: past the fog only the floor quad is left; hides the cubemap's grey bottom
 
@@ -198,6 +199,7 @@ def main():
     own_yaw = None
     cam_pos = None
     cam_yaw = None
+    chase_pitch = view_tilt.CHASE_REST_PITCH
     view_pos = view.getField("position") if view is not None else None
     view_rot = view.getField("orientation") if view is not None else None
 
@@ -242,8 +244,9 @@ def main():
     if args.capture:
         os.makedirs(args.capture, exist_ok=True)
 
-    # 3D view keyboard -> app. Manual stick (held): Space up, X down, arrows forward/back/yaw.
-    # One-shot: A auto/manual, H hold, R rtl, M minimap size, C chat.
+    # 3D view keyboard -> app. Manual stick (held): Space up, X or Ctrl+Enter down, Up forward, Left/Right yaw.
+    # Local (held, not sent): Down = look down (chase + thermal camera). One-shot: A auto/manual, H hold, R rtl,
+    # M minimap size, C chat, T thermal window.
     # Interactive runs only: the bench/capture runs must not send commands to the app.
     keyboard = None
     held_keys = None
@@ -253,8 +256,8 @@ def main():
         keyboard.enable(dt_ms)
         # held stick keys: shared memory + event (default) or HTTP fallback; one-shot keys stay HTTP (they get a reply)
         held_keys = keymap.held_keys_publisher()
-        print(f"MANUAL (hold, {held_keys.transport}): Space=up  X=down  Up/Down=forward/back  Left/Right=yaw | "
-              "A=auto/manual  H=hold  R=rtl  M=minimap size  C=chat", flush=True)
+        print(f"MANUAL (hold, {held_keys.transport}): Space=up  X/Ctrl+Enter=down  Up=forward  Left/Right=yaw  "
+              "Down=look down | A=auto/manual  H=hold  R=rtl  M=minimap size  C=chat  T=thermal window", flush=True)
 
     while sup.step(dt_ms) != -1:
         now = time.time()
@@ -268,6 +271,10 @@ def main():
                         sensor.toggle_window()
                     continue
                 keymap.post_hotkey(name, on_reply=lambda n, r: print(f"[key {n}] {r}", flush=True))
+        # Down held = look down: chase camera and thermal camera tilt together (thermal never above the horizon)
+        chase_pitch = view_tilt.step_chase_pitch(chase_pitch, key_edges.look_down, dt_ms / 1000.0)
+        if sensor is not None:
+            sensor.set_pitch(view_tilt.thermal_pitch(chase_pitch))
         if now - last_read >= read_period:
             last_read = now
             snap = read()
@@ -309,7 +316,7 @@ def main():
                 cam_pos = want if cam_pos is None else tuple(c + a * (w - c) for c, w in zip(cam_pos, want))
                 cam_yaw = cyaw
                 view_pos.setSFVec3f(list(cam_pos))
-                view_rot.setSFRotation(_yaw_pitch_axis_angle(cam_yaw, CHASE_PITCH))
+                view_rot.setSFRotation(_yaw_pitch_axis_angle(cam_yaw, chase_pitch))
 
         updates = planner.plan(now, dt_ms / 1000.0)
         target = pool if optimized else naive_nodes

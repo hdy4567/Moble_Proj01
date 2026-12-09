@@ -103,10 +103,21 @@ class ThermalSensor:
             ch.getMFNode(0).getField("translation").setSFVec3f([0, 0, 0])   # NEAR LOD on
             self.testbed = {"node": tb, "trans": tb.getField("translation"), "rot": tb.getField("rotation"),
                             "rec": tb.getField("recognitionColors"), "t0": None, "temp_c": 45.0}
+        # look-down tilt (key Down, sim3d/view_tilt.py): rotate the Camera node about its local y (positive = down).
+        # The sensor math reads the camera's world orientation every frame, so bearing/elevation stay correct.
+        self._rot_field = self.cam_node.getField("rotation") if self.cam_node is not None else None
+        self._pitch = 0.0
         self._clear_display()
         # owner order 2026-12-09: fixed hint under the thermal camera window (top-left, ~0.22 of the view height).
         # labels do not use Webots' fallback fonts, so name the bundled font that has Hangul (resources/fonts/Code2000.ttf)
         sup.setLabel(1, HINT_TEXT, 0.01, 0.23, 0.07, 0x30FF30, 0.0, "Code2000")
+
+    def set_pitch(self, pitch: float) -> None:
+        """Camera pitch below the horizon in rad (0 = level, coredocs 12.4). Written only when it changes."""
+        if self._rot_field is None or abs(pitch - self._pitch) < 1e-3:
+            return
+        self._pitch = pitch
+        self._rot_field.setSFRotation([0, 1, 0, pitch])
 
     # ------------------------------------------------------------------ world -> sensor picture
     def _cam_pose(self):
