@@ -98,6 +98,8 @@ namespace Moble_Proj01.Form
         private volatile NearestPayload? _nearestPayload;
         private IReadOnlyList<NearestEntry> _lastNearest = Array.Empty<NearestEntry>();
         private readonly MavlinkOwnshipReceiver _mavlink = new MavlinkOwnshipReceiver();
+        private ArduPilotCommander _commander = null!; // 앱(두뇌) → ArduPilot(몸) 명령 송신
+        private string _lastUplinkSkip = "";
         private readonly Dictionary<string, GMapMarkerRotated> _markersById = new Dictionary<string, GMapMarkerRotated>();
         private System.Windows.Forms.Timer? _drTimer;
         private const int DeadReckoningIntervalMs = 100;
@@ -207,7 +209,8 @@ namespace Moble_Proj01.Form
             // 강화학습 & 챗봇 엔진 초기화 및 HUD/컨트롤 배치
             _avoidanceEngine = new AvoidanceEngine();
             _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
-            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload);
+            _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload,
+                commandHandler: HandleBridgeCommandAsync);
 
             InitializeAiOverlayControls();
             this.FormClosing += (s, e) =>
@@ -610,6 +613,8 @@ namespace Moble_Proj01.Form
             // Nearest-K 공유 메모리 (Webots supervisor 가 읽음), SITL MAVLink 수신, 100ms 추측 항법 타이머
             try { _nearestShm = NearestSharedMemory.CreateWriter(); } catch { _nearestShm = null; }
             _mavlink.Start();
+            _commander = new ArduPilotCommander(_mavlink);
+            _commander.Log += line => AppendChatLineSafe(line); // ACK/STATUSTEXT → 채팅 로그
             _drTimer = new System.Windows.Forms.Timer { Interval = DeadReckoningIntervalMs };
             _drTimer.Tick += (s, ev) => DeadReckoningTick();
             _drTimer.Start();
@@ -973,7 +978,19 @@ namespace Moble_Proj01.Form
                     return;
 
                 _lastCommand = cmd;
-                if (cmd.ActiveSource == "GOAL_REACHED" || _sitlActive) // SITL 연결 시 RL 은 권고만 표시, 위치는 SITL 이 결정
+                if (_sitlActive)
+                {
+                    // SITL 연결 시: RL 출력 → ArduPilot GUIDED 속도/방위 명령 (위치는 ArduPilot 이 비행해서 결정).
+                    // 이륙·GUIDED 상태에서만 보냄 (RL 이 스스로 시동/모드 변경은 하지 않음), 2 Hz 제한.
+                    bool hasGoal = _avoidanceEngine.GetSnapshot().TargetLat.HasValue; // 채팅/18080 /params 어느 쪽 목적지든
+                    string? skip = _commander.TrySendAvoidance(cmd, DateTime.UtcNow, hasGoal);
+                    if (skip != null && skip != "rate" && skip != _lastUplinkSkip && skip != "link" && skip != "no goal")
+                        AppendChatLineSafe($"[SITL] RL 명령 대기: {skip} (이륙 완료 후 GUIDED 에서 적용)");
+                    if (skip != "rate") _lastUplinkSkip = skip ?? "";
+                    UpdateTelemetryHud();
+                    return;
+                }
+                if (cmd.ActiveSource == "GOAL_REACHED")
                 {
                     UpdateTelemetryHud();
                     return;
@@ -1083,6 +1100,10 @@ namespace Moble_Proj01.Form
 
             try
             {
+                // 비행 명령(이륙/착륙/귀환/정지/이동)은 챗봇 서버 상태와 무관하게 앱이 직접 ArduPilot 으로 보냄
+                if (await TryHandleFlightCommandAsync(query))
+                    return;
+
                 string payload = JsonSerializer.Serialize(new { query });
                 HttpResponseMessage? resp = null;
                 Exception? lastConnEx = null;
@@ -1142,6 +1163,90 @@ namespace Moble_Proj01.Form
             }
         }
 
+        /// <summary>UI-thread-safe chat log line (commander events arrive on the MAVLink receive thread).</summary>
+        private void AppendChatLineSafe(string line)
+        {
+            if (IsDisposed || !IsHandleCreated || txtChatLog == null) return;
+            try { BeginInvoke(new Action(() => { if (!IsDisposed) txtChatLog.AppendText(line + "\r\n"); })); }
+            catch (InvalidOperationException) { }
+        }
+
+        /// <summary>
+        /// 비행 명령 → ArduPilot (SITL). 처리했으면 true.
+        ///   이륙 [고도m] / takeoff · 착륙 / land · 귀환 / 복귀 / rtl · 정지 / 호버 / hold
+        ///   이동 / goto + 도시명 또는 "위도 경도" (AUTO 모드면 RL 목적지로 넘겨 회피하며 비행)
+        /// </summary>
+        private async Task<bool> TryHandleFlightCommandAsync(string query)
+        {
+            string? result = await ExecuteFlightCommandAsync(query);
+            if (result == null) return false;
+            txtChatLog.AppendText($"[SITL] {result}\r\n");
+            return true;
+        }
+
+        /// <summary>Runs a flight command (UI thread). Returns the result line, or null if the text is not a flight command.</summary>
+        private async Task<string?> ExecuteFlightCommandAsync(string query)
+        {
+            var kind = FlightCommandParser.Parse(query, out double? number, out (double Lat, double Lng)? target);
+            if (kind == FlightCommandKind.None) return null;
+
+            if (!_commander.CanCommand)
+                return "ArduPilot 미연결: 비행 명령을 보내지 않았습니다. (scripts\\run_sitl_windows.ps1 실행)";
+
+            string result;
+            switch (kind)
+            {
+                case FlightCommandKind.Takeoff:
+                    txtChatLog.AppendText("[SITL] 이륙 시퀀스: GUIDED → 시동 → 이륙 ...\r\n");
+                    result = await _commander.TakeoffAsync(number ?? 30.0);
+                    break;
+                case FlightCommandKind.Land: result = await _commander.LandAsync(); break;
+                case FlightCommandKind.Rtl: result = await _commander.RtlAsync(); break;
+                case FlightCommandKind.Hold: result = await _commander.HoldAsync(); break;
+                case FlightCommandKind.Goto when target.HasValue:
+                    if (_isAutoMode)
+                    {
+                        // AUTO: RL 이 목적지로 향하면서 회피 → TrySendAvoidance 가 속도 명령으로 비행
+                        SetTargetCoordinates(target.Value.Lat, target.Value.Lng);
+                        result = $"AUTO: RL 목적지 ({target.Value.Lat:F5}, {target.Value.Lng:F5}) 설정, 회피하며 이동합니다.";
+                    }
+                    else result = await _commander.GotoAsync(target.Value.Lat, target.Value.Lng, number);
+                    break;
+                default:
+                    result = "이동할 위치를 찾지 못했습니다. 예) '이동 37.5670 126.9790' 또는 '이동 서울'";
+                    break;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// POST /command (18080, loopback): same text commands as the chat box. Runs on the UI thread.
+        /// Flight commands → ArduPilot and the reply is the result line; other text → local ATC handler (chat log).
+        /// </summary>
+        private Task<string> HandleBridgeCommandAsync(string text)
+        {
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (IsDisposed || !IsHandleCreated) { tcs.SetResult("app not ready"); return tcs.Task; }
+            BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    txtChatLog.AppendText($"\r\n[BRIDGE] {text}\r\n");
+                    string? r = await ExecuteFlightCommandAsync(text);
+                    if (r != null)
+                    {
+                        txtChatLog.AppendText($"[SITL] {r}\r\n");
+                        tcs.TrySetResult(r);
+                        return;
+                    }
+                    HandleOfflineChatCommandAndTelemetry(text);
+                    tcs.TrySetResult("처리됨 (앱 채팅 로그 참고)");
+                }
+                catch (Exception ex) { tcs.TrySetResult("error: " + ex.Message); }
+            }));
+            return tcs.Task;
+        }
+
         private void SetAutoMode(bool isAuto)
         {
             _isAutoMode = isAuto;
@@ -1178,17 +1283,7 @@ namespace Moble_Proj01.Form
                 return;
             }
 
-            var cityCoords = new (string Name, double Lat, double Lng)[]
-            {
-                ("부산", 35.1796, 129.0756),
-                ("제주", 33.4996, 126.5312),
-                ("대구", 35.8714, 128.6014),
-                ("대전", 36.3504, 127.3845),
-                ("광주", 35.1595, 126.8526),
-                ("인천", 37.4563, 126.7052),
-                ("서울", 37.5665, 126.9780),
-            };
-            foreach (var city in cityCoords)
+            foreach (var city in FlightCommandParser.Cities)
             {
                 if (query.Contains(city.Name))
                 {

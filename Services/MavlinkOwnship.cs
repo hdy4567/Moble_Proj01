@@ -34,17 +34,32 @@ namespace Moble_Proj01.Services
         public const uint MsgGlobalPositionInt = 33;
         public const uint MsgRequestDataStream = 66;
         public const uint MsgBatteryStatus = 147;
+        // uplink (app -> autopilot) and its feedback
+        public const uint MsgSetMode = 11;
+        public const uint MsgCommandLong = 76;
+        public const uint MsgCommandAck = 77;
+        public const uint MsgSetPositionTargetGlobalInt = 86;
+        public const uint MsgStatusText = 253;
 
-        // (crc_extra, minimum full payload length of the base message)
+        // GCS identity used for everything the app sends (same as pymavlink / Mission Planner defaults)
+        public const byte GcsSysId = 255;
+        public const byte GcsCompId = 190;
+
+        // (crc_extra, full payload length of the base message, without MAVLink 2 extensions)
         private static readonly Dictionary<uint, (byte Extra, int Len)> Known = new()
         {
             [MsgHeartbeat] = (50, 9),
             [MsgSysStatus] = (124, 31),
+            [MsgSetMode] = (89, 6),
             [MsgScaledPressure] = (115, 14),
             [MsgAttitude] = (39, 28),
             [MsgGlobalPositionInt] = (104, 28),
             [MsgRequestDataStream] = (148, 6),
+            [MsgCommandLong] = (152, 33),
+            [MsgCommandAck] = (143, 10),
+            [MsgSetPositionTargetGlobalInt] = (5, 53),
             [MsgBatteryStatus] = (154, 36),
+            [MsgStatusText] = (83, 54),
         };
 
         public static bool TryGetInfo(uint msgId, out byte crcExtra, out int len)
@@ -159,8 +174,89 @@ namespace Moble_Proj01.Services
             var p = new byte[6];
             BitConverter.TryWriteBytes(p.AsSpan(0), rateHz);
             p[2] = targetSys; p[3] = targetComp; p[4] = streamId; p[5] = (byte)(start ? 1 : 0);
-            return EncodeV1(MsgRequestDataStream, 0, 255, 190, p);
+            return EncodeV1(MsgRequestDataStream, 0, GcsSysId, GcsCompId, p);
         }
+
+        // ---------------- uplink encoders (MAVLink 1 frames, GCS 255/190) ----------------
+
+        /// <summary>HEARTBEAT of a ground station (type GCS, autopilot INVALID), sent at 1 Hz while linked.</summary>
+        public static byte[] GcsHeartbeat(byte seq)
+        {
+            var p = new byte[9];
+            p[4] = 6;  // MAV_TYPE_GCS
+            p[5] = 8;  // MAV_AUTOPILOT_INVALID
+            p[8] = 3;  // mavlink_version
+            return EncodeV1(MsgHeartbeat, seq, GcsSysId, GcsCompId, p);
+        }
+
+        /// <summary>SET_MODE with base_mode = MAV_MODE_FLAG_CUSTOM_MODE_ENABLED and an ArduCopter custom mode.</summary>
+        public static byte[] SetMode(byte seq, byte targetSys, uint customMode)
+        {
+            var p = new byte[6];
+            BitConverter.TryWriteBytes(p.AsSpan(0), customMode);
+            p[4] = targetSys;
+            p[5] = 1;
+            return EncodeV1(MsgSetMode, seq, GcsSysId, GcsCompId, p);
+        }
+
+        public static byte[] CommandLong(byte seq, byte targetSys, byte targetComp, ushort command,
+            float p1 = 0, float p2 = 0, float p3 = 0, float p4 = 0, float p5 = 0, float p6 = 0, float p7 = 0)
+        {
+            var p = new byte[33];
+            var s = p.AsSpan();
+            BitConverter.TryWriteBytes(s.Slice(0), p1); BitConverter.TryWriteBytes(s.Slice(4), p2);
+            BitConverter.TryWriteBytes(s.Slice(8), p3); BitConverter.TryWriteBytes(s.Slice(12), p4);
+            BitConverter.TryWriteBytes(s.Slice(16), p5); BitConverter.TryWriteBytes(s.Slice(20), p6);
+            BitConverter.TryWriteBytes(s.Slice(24), p7);
+            BitConverter.TryWriteBytes(s.Slice(28), command);
+            p[30] = targetSys; p[31] = targetComp; p[32] = 0; // confirmation
+            return EncodeV1(MsgCommandLong, seq, GcsSysId, GcsCompId, p);
+        }
+
+        /// <summary>type_mask: use lat/lon/alt only (ignore velocity, acceleration, yaw, yaw rate).</summary>
+        public const ushort MaskPositionOnly = 0x0FF8;
+        /// <summary>type_mask: use vx/vy/vz and yaw (ignore position, acceleration, yaw rate).</summary>
+        public const ushort MaskVelocityYaw = 0x09C7;
+        public const byte FrameGlobalRelativeAltInt = 6;
+
+        /// <summary>SET_POSITION_TARGET_GLOBAL_INT in MAV_FRAME_GLOBAL_RELATIVE_ALT_INT (GUIDED mode target).</summary>
+        public static byte[] PositionTargetGlobal(byte seq, byte targetSys, byte targetComp, ushort typeMask,
+            int latE7, int lonE7, float altRelM, float vn = 0, float ve = 0, float vd = 0, float yawRad = 0)
+        {
+            var p = new byte[53];
+            var s = p.AsSpan();
+            BitConverter.TryWriteBytes(s.Slice(4), latE7);
+            BitConverter.TryWriteBytes(s.Slice(8), lonE7);
+            BitConverter.TryWriteBytes(s.Slice(12), altRelM);
+            BitConverter.TryWriteBytes(s.Slice(16), vn);
+            BitConverter.TryWriteBytes(s.Slice(20), ve);
+            BitConverter.TryWriteBytes(s.Slice(24), vd);
+            BitConverter.TryWriteBytes(s.Slice(40), yawRad);
+            BitConverter.TryWriteBytes(s.Slice(48), typeMask);
+            p[50] = targetSys; p[51] = targetComp; p[52] = FrameGlobalRelativeAltInt;
+            return EncodeV1(MsgSetPositionTargetGlobalInt, seq, GcsSysId, GcsCompId, p);
+        }
+    }
+
+    /// <summary>ArduCopter custom modes and MAV_CMD ids used by the app.</summary>
+    public static class CopterMode
+    {
+        public const uint Stabilize = 0, Guided = 4, Loiter = 5, Rtl = 6, Land = 9;
+
+        public static string Name(uint mode) => mode switch
+        {
+            Stabilize => "STABILIZE", 2 => "ALT_HOLD", 3 => "AUTO", Guided => "GUIDED", Loiter => "LOITER",
+            Rtl => "RTL", Land => "LAND", 16 => "POSHOLD", 17 => "BRAKE", _ => $"MODE{mode}",
+        };
+
+        public const ushort CmdNavTakeoff = 22;
+        public const ushort CmdArmDisarm = 400;
+
+        public static string ResultName(byte r) => r switch
+        {
+            0 => "ACCEPTED", 1 => "TEMPORARILY_REJECTED", 2 => "DENIED", 3 => "UNSUPPORTED", 4 => "FAILED",
+            5 => "IN_PROGRESS", 6 => "CANCELLED", _ => $"RESULT{r}",
+        };
     }
 
     /// <summary>
@@ -185,6 +281,18 @@ namespace Moble_Proj01.Services
         private DateTime _posUtc = DateTime.MinValue;
         private DateTime _lastStreamRequest = DateTime.MinValue;
         private long _framesDecoded;
+
+        // uplink: where the autopilot talks from (we answer to the same endpoint) and its system id
+        private IPEndPoint? _apRemote;
+        private byte _apSysId;
+        private DateTime _apHeartbeatUtc = DateTime.MinValue;
+        private int _txSeq;
+        private long _framesSent;
+
+        /// <summary>COMMAND_ACK from the autopilot: (command id, MAV_RESULT). Raised on the receive thread.</summary>
+        public event Action<ushort, byte>? CommandAcked;
+        /// <summary>STATUSTEXT from the autopilot: (severity, text). Raised on the receive thread.</summary>
+        public event Action<byte, string>? StatusText;
 
         public MavlinkOwnshipReceiver(string? bindAddress = null, int port = 14550)
         {
@@ -224,6 +332,7 @@ namespace Moble_Proj01.Services
                 _udp = new UdpClient(_bind);
                 _cts = new CancellationTokenSource();
                 _ = Task.Run(() => LoopAsync(_cts.Token));
+                _ = Task.Run(() => HeartbeatLoopAsync(_cts.Token));
             }
             catch
             {
@@ -232,6 +341,47 @@ namespace Moble_Proj01.Services
         }
 
         public bool IsListening => _udp != null;
+        public long FramesSent => Interlocked.Read(ref _framesSent);
+
+        /// <summary>The autopilot's heartbeat is recent and we know where to send: commands can go out.</summary>
+        public bool CanCommand
+        {
+            get { lock (_lock) return _apRemote != null && (DateTime.UtcNow - _apHeartbeatUtc).TotalSeconds < ConnectedTimeoutSec; }
+        }
+
+        public byte AutopilotSysId { get { lock (_lock) return _apSysId; } }
+
+        /// <summary>Next MAVLink sequence number for frames we send.</summary>
+        public byte NextSeq() => (byte)(Interlocked.Increment(ref _txSeq) & 0xFF);
+
+        /// <summary>Send one encoded frame to the autopilot. False when the link is down (nothing is sent).</summary>
+        public bool Send(byte[] frame)
+        {
+            IPEndPoint? remote;
+            lock (_lock) remote = CanCommandUnlocked() ? _apRemote : null;
+            if (remote == null || _udp == null) return false;
+            try
+            {
+                _udp.Send(frame, frame.Length, remote);
+                Interlocked.Increment(ref _framesSent);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private bool CanCommandUnlocked() =>
+            _apRemote != null && (DateTime.UtcNow - _apHeartbeatUtc).TotalSeconds < ConnectedTimeoutSec;
+
+        /// <summary>GCS heartbeat at 1 Hz while the autopilot is heard (lets ArduPilot see a live ground station).</summary>
+        private async Task HeartbeatLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try { await Task.Delay(1000, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                if (CanCommand) Send(MavlinkCodec.GcsHeartbeat(NextSeq()));
+            }
+        }
 
         private async Task LoopAsync(CancellationToken token)
         {
@@ -247,7 +397,15 @@ namespace Moble_Proj01.Services
                 {
                     Interlocked.Increment(ref _framesDecoded);
                     if (fr.MsgId == MavlinkCodec.MsgHeartbeat && fr.CompId == 1)
+                    {
+                        lock (_lock)
+                        {
+                            _apRemote = res.RemoteEndPoint;
+                            _apSysId = fr.SysId;
+                            _apHeartbeatUtc = DateTime.UtcNow;
+                        }
                         MaybeRequestStreams(res.RemoteEndPoint, fr.SysId);
+                    }
                     Apply(fr);
                 }
             }
@@ -271,6 +429,19 @@ namespace Moble_Proj01.Services
         public void Apply(MavlinkCodec.Frame fr)
         {
             var p = fr.Payload;
+            // feedback messages: raised outside the state lock
+            if (fr.MsgId == MavlinkCodec.MsgCommandAck)
+            {
+                CommandAcked?.Invoke(BitConverter.ToUInt16(p, 0), p[2]);
+                return;
+            }
+            if (fr.MsgId == MavlinkCodec.MsgStatusText)
+            {
+                int n = 0;
+                while (n < 50 && p[1 + n] != 0) n++;
+                StatusText?.Invoke(p[0], System.Text.Encoding.ASCII.GetString(p, 1, n));
+                return;
+            }
             lock (_lock)
             {
                 switch (fr.MsgId)
