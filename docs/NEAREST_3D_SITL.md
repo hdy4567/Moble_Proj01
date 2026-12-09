@@ -148,13 +148,22 @@ powershell -ExecutionPolicy Bypass -File scripts\run_sitl_wsl.ps1
 * **World:** `webots/worlds/moble_mavic.wbt` is the stock Webots `mavic_2_pro.wbt` (Apache-2.0). Its
   Mavic 2 PRO is the own drone, moved to the SITL position by the supervisor.
   `moble_mavic_bench.wbt` is the same world with an extra top camera, used for benchmarks.
-* **Jet model:** `sim3d/jet_model.py` builds the jets as a stealth-fighter silhouette (body, spine,
-  canted twin fins, canopy), in the same style as the G-map markers. Up close (NEAR LOD) it is painted like the
-  dark-grey 2D marker (graphite body, near-black spine and canopy) and the synthetic-temperature colour is only on
-  the wing/tailplane leading edges, the fin tips and the exhaust glow. Far away (MID LOD) the flat silhouette
-  stays fully temperature-coloured so it is visible through the fog.
+* **Jet model:** `sim3d/jet_model.py` turns the G-map marker for other aircraft (`Resources/others.png`, a
+  dark-grey F-35-like stealth fighter seen from above) into a game-style low-poly 3D jet, about 320 triangles:
+  * a lofted, faceted fuselage (flat belly, chines, sloped top) with a pointed nose;
+  * tapered wings and tailplanes with thickness (diamond airfoil) and twin fins canted 25°;
+  * a dark-tinted canopy, side intakes and a single engine nozzle.
 
-  ![NEAR jet: marker paint with thermal accents](img/marker_jet_near.png)
+  Every part is a closed solid with outward faces, so back faces are culled and no part needs double-sided
+  faces. The plan view follows the marker outline.
+  * Base look: the marker palette (graphite body, near-black intakes and nozzle).
+  * Temperature (SYNTH) is a secondary cue only: its colour is on the wing and tailplane leading-edge strips,
+    the fin tips and the exhaust glow.
+  * MID LOD (far): the flat marker silhouette in grey, with a thin temperature-coloured rim behind it. It is
+    still tilted toward the camera like a billboard.
+  * The own aircraft (white marker) is the Mavic drone and is unchanged.
+
+  ![Before/after: NEAR jet close-up and top camera (MID)](img/marker_jet_before_after.png)
 * **Scale rule** (`sim3d/scaling.py`): positions are converted to ENU relative to the own aircraft,
   then compressed:
   * horizontal: `d' = 20·ln(1 + d / 1 km)`;
@@ -298,6 +307,26 @@ What the numbers show:
   load.
 * With all aircraft, LOD hides those beyond the draw distance: at most 69 of 88 were drawn at once.
 * Nearest-K (5–10) plus the techniques stays near 47 FPS.
+
+### Marker-style 3D jet: before / after (2026-12-09)
+
+* **What changed:** only the jet model, from the flat thermal slab to the 3D marker jet. The comparison runs
+  `moble_mavic_bench.wbt` with synthetic traffic (100 aircraft), optimized, `--mode=fast`, 20 s after a 5 s
+  warm-up.
+* **Runs:** 3 per row. Before and after were run back-to-back on the same machine, with nothing else running.
+* **Why the FPS is higher than in the table above:** on 2026-12-08 other processes were running. Compare
+  before and after within this table only.
+
+| K | Model | FPS (mean of 3, range) | CPU (% of one core) | RAM (MB) |
+| --- | --- | ---: | ---: | ---: |
+| 5 | before (flat slab) | 90.5 (86.3–93.0) | 29.9 | 3126 |
+| 5 | after (3D marker jet) | 100.3 (94.3–105.8) | 28.3 | 3069 |
+| 10 | before (flat slab) | 86.7 (79.4–99.6) | 30.2 | 2971 |
+| 10 | after (3D marker jet) | 83.1 (72.2–88.7) | 29.3 | 3086 |
+
+There is no regression beyond the run-to-run spread: each "after" mean falls inside the "before" range for
+the same K. The parts are merged per material, so the NEAR jet has 4 shapes instead of 5, at about 320
+closed-solid triangles. The MID marker has 2 flat shapes instead of 1.
 
 ## 7. Tests
 

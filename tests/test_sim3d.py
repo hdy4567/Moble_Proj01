@@ -241,11 +241,9 @@ def test_jet_model_is_valid_webots_vrml():
     assert "solid" not in node  # Webots' IndexedFaceSet has no `solid` field
     assert "DEF AC3 Pose" in node and "DEF AC3_APP" in node
     pts = jet_model.outline()
-    area = 0.5 * sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
-                     for i in range(len(pts)))
-    assert area > 0  # counter-clockwise seen from above -> top face visible
-    fin = jet_model._ifs(*jet_model.fin(+1), True, solid=False)
-    assert "0 1 2 3 -1 3 2 1 0 -1" in fin  # thin plate emitted in both windings
+    assert jet_model.polygon_area(pts) > 0  # counter-clockwise seen from above -> top face visible
+    thin = jet_model._ifs([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [[0, 1, 2, 3]], True, solid=False)
+    assert "0 1 2 3 -1 3 2 1 0 -1" in thin  # MID silhouette plates are emitted in both windings
 
 
 def _point_in_polygon(p, poly):
@@ -257,19 +255,51 @@ def _point_in_polygon(p, poly):
     return inside
 
 
-def test_jet_marker_paint_and_thermal_accents():
+def _outward(mesh):
+    """Every face normal points away from its part's centroid (closed solids, back faces culled by Webots)."""
     from sim3d import jet_model
-    node = jet_model.aircraft_node(2, rl.PARK)
-    near = jet_model.near_shapes("DEF AC2_APP X", "USE AC2_APP")
+    v, f = mesh
+    c = [sum(p[k] for p in v) / len(v) for k in range(3)]
+    for face in f:
+        n = jet_model._newell(v, face)
+        fc = [sum(v[i][k] for i in face) / len(face) for k in range(3)]
+        assert sum(n[k] * (fc[k] - c[k]) for k in range(3)) > 0
+    return True
+
+
+def test_jet_is_a_real_3d_game_model():
+    from sim3d import jet_model as j
+    parts = [j.fuselage(), j.wing(1), j.wing(-1), j.tailplane(1), j.tailplane(-1), j.fin(1), j.fin(-1),
+             j.canopy(), j.intake(1), j.intake(-1), j.nozzle()]
+    assert all(_outward(m) for m in parts)
+    # volume, not a flat slab: fuselage depth and canted fins above it
+    fv, _ = j.fuselage()
+    assert max(z for *_, z in fv) - min(z for *_, z in fv) > 0.6
+    finv, _ = j.fin(1)
+    assert max(z for *_, z in finv) > 1.2 and min(y for _, y, _ in finv) > 0.3  # left fin leans outward (+y)
+    # the plan view follows the marker silhouette: wing / tail tips sit on the outline's tips
+    wv, _ = j.wing(1)
+    assert abs(max(y for _, y, _ in wv) - 2.7) < 1e-6
+    # cheap enough for Intel UHD 630 at K = 10..88 (closed solids, single-sided faces)
+    assert j.near_triangles() < 400
+
+
+def test_jet_marker_paint_and_thermal_accents():
+    from sim3d import jet_model as j
+    node = j.aircraft_node(2, rl.PARK)
+    near = j.near_shapes("DEF AC2_APP X", "USE AC2_APP")
     # the supervisor's fallback reads the FIRST Shape of the NEAR group -> it must be the thermal one
     assert near.startswith("Shape { appearance DEF AC2_APP")
-    assert near.count(jet_model.PAINT_BODY) == 3          # body + 2 fins in marker graphite
-    assert jet_model.PAINT_SPINE in near and jet_model.PAINT_CANOPY in near
-    assert near.count("USE AC2_APP") == 4                 # 2 fin tips + 2 exhaust glows
+    assert j.PAINT_BODY in near and j.PAINT_DARK in near and j.PAINT_CANOPY in near
+    assert near.count("AC2_APP") == 1                     # thermal only on the accent shape
     assert node.count("DEF AC2_APP") == 1
-    # accent strips stay on the aircraft skin (inside the top-down outline), both sides
-    av, af = jet_model.accents()
-    outline = jet_model.outline()
-    assert len(af) == len(jet_model.ACCENT_QUADS) * 2 * 2
-    assert all(_point_in_polygon((x, y), outline) for x, y, _ in av)
-    assert all(abs(z) > 0.06 for _, _, z in av)          # proud of the body faces: no z-fighting
+    mid = j.mid_shape("USE AC2_APP")
+    assert mid.startswith("Shape { appearance USE AC2_APP") and j.PAINT_MID in mid  # grey marker + thermal rim
+    # accents stay on the aircraft (within the marker plan view, +0.2 m for the 3D fin tips / nozzle), small
+    av, af = j.accents()
+    outline = j.outline()
+    xs, ys = [x for x, _ in outline], [y for _, y in outline]
+    assert all(min(xs) - 0.2 <= x <= max(xs) and min(ys) <= y <= max(ys) for x, y, _ in av)
+    strips = [p for p in av if p[2] < 0.2 and p[0] > -3.3]  # wing / tailplane leading-edge strips
+    assert strips and all(_point_in_polygon((x * 0.999, y * 0.999), outline) for x, y, _ in strips)
+    assert j.triangles((av, af)) < j.triangles(j.body()) / 3
