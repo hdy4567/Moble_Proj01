@@ -4,6 +4,12 @@ using System.Threading.Tasks;
 
 namespace Moble_Proj01.Services
 {
+    /// <summary>Keys held for manual flight (MANUAL mode): Space up, X down, ↑/↓ forward/back, ←/→ yaw.</summary>
+    [Flags]
+    public enum ManualKeys { None = 0, Up = 1, Down = 2, Forward = 4, Back = 8, YawLeft = 16, YawRight = 32 }
+
+    public enum ManualNeed { None, Takeoff, Guided, Land }
+
     /// <summary>
     /// App -> ArduPilot uplink (the app is the brain, ArduPilot flies, Webots only draws).
     /// Uses the receiver's socket: frames go back to the endpoint the autopilot talks from.
@@ -95,15 +101,109 @@ namespace Moble_Proj01.Services
 
         // ------------------------------------------------------------------ high-level commands (return a log line)
 
-        /// <summary>
-        /// Space bar = one-key take-off / land toggle.
-        /// On the ground (or no state yet) -> Takeoff; airborne -> Land; already landing (LAND mode, still in the air)
-        /// -> Takeoff again (climbs back to the take-off altitude in GUIDED, i.e. aborts the landing).
-        /// </summary>
-        public static FlightCommandKind SpaceAction(OwnshipState? s)
+        // ------------------------------------------------------------------ manual stick (keys held = move)
+
+        public double ManualSpeedMps { get; set; } = EnvDouble("MOBLE_SITL_MANUAL_SPEED", 5.0);
+        public double ManualClimbMps { get; set; } = 2.5;
+        public double ManualDescendMps { get; set; } = 1.5;
+        public double ManualYawStepDeg { get; set; } = 30.0;   // yaw target = heading ± this while held (keeps turning)
+        public double ManualTakeoffAltM { get; set; } = 2.5;    // Space on the ground: arm + lift to this, then climb while held
+        public double ManualPeriodSec { get; set; } = 0.2;
+        private bool _manualMoving;
+        private DateTime _lastManualUtc = DateTime.MinValue;
+
+        /// <summary>Held keys -> NED velocity + yaw. Forward/back along the heading, Space up, X down, ←/→ yaw.</summary>
+        public static (double Vn, double Ve, double Vd, double YawDeg) ManualVelocity(
+            ManualKeys k, double headingDeg, double relAltM, double speedMps, double climbMps, double descendMps,
+            double yawStepDeg, double maxAltM)
         {
-            if (s == null || !s.Armed || s.RelAltM < 1.0) return FlightCommandKind.Takeoff;
-            return s.CustomMode == CopterMode.Land ? FlightCommandKind.Takeoff : FlightCommandKind.Land;
+            int fwd = (k.HasFlag(ManualKeys.Forward) ? 1 : 0) - (k.HasFlag(ManualKeys.Back) ? 1 : 0);
+            int up = (k.HasFlag(ManualKeys.Up) ? 1 : 0) - (k.HasFlag(ManualKeys.Down) ? 1 : 0);
+            if (up > 0 && relAltM >= maxAltM) up = 0; // altitude cap
+            int turn = (k.HasFlag(ManualKeys.YawRight) ? 1 : 0) - (k.HasFlag(ManualKeys.YawLeft) ? 1 : 0);
+            double rad = headingDeg * Math.PI / 180.0;
+            double vd = up > 0 ? -climbMps : up < 0 ? descendMps : 0.0;
+            double yaw = ((headingDeg + turn * yawStepDeg) % 360.0 + 360.0) % 360.0;
+            return (fwd * speedMps * Math.Cos(rad), fwd * speedMps * Math.Sin(rad), vd, yaw);
+        }
+
+        /// <summary>
+        /// MANUAL mode stick: call every tick with the keys held now. Returns why nothing was sent (null = sent).
+        /// It never arms or changes mode by itself; <paramref name="need"/> tells the caller which async step to run:
+        /// Takeoff (Space on the ground), Guided (keys while in LAND/RTL/LOITER = pilot takes over), Land (X near the ground).
+        /// Releasing every key sends one zero-velocity command, so the drone stops and holds where it is.
+        /// </summary>
+        public string? TrySendManual(ManualKeys keys, DateTime nowUtc, out ManualNeed need)
+        {
+            need = ManualNeed.None;
+            var s = _link.Latest;
+            if (!CanCommand || s == null) return "link";
+            bool airborne = s.Armed && s.RelAltM >= 1.0;
+            if (keys == ManualKeys.None)
+            {
+                if (!_manualMoving) return "idle";
+                _manualMoving = false;
+                if (!airborne || s.CustomMode != CopterMode.Guided) return "idle";
+                return SendVelocity(0, 0, 0, s.HeadingDeg, nowUtc) ? null : "send"; // stop + hold here
+            }
+            if (!airborne)
+            {
+                if (keys.HasFlag(ManualKeys.Up)) need = ManualNeed.Takeoff;
+                return "on ground";
+            }
+            if (TakeoffInProgress(s.RelAltM, nowUtc)) return "taking off";
+            bool downOnly = keys.HasFlag(ManualKeys.Down) && !keys.HasFlag(ManualKeys.Up);
+            if (downOnly && s.RelAltM < 1.5)
+            {
+                if (s.CustomMode != CopterMode.Land) need = ManualNeed.Land; // touch down + auto disarm
+                return "landing";
+            }
+            if (s.CustomMode != CopterMode.Guided)
+            {
+                need = ManualNeed.Guided;
+                return "not GUIDED";
+            }
+            if ((nowUtc - _lastManualUtc).TotalSeconds < ManualPeriodSec) return "rate";
+            var (vn, ve, vd, yaw) = ManualVelocity(keys, s.HeadingDeg, s.RelAltM, Math.Min(ManualSpeedMps, MaxSpeedMps),
+                ManualClimbMps, ManualDescendMps, ManualYawStepDeg, MaxAltM);
+            if (!SendVelocity(vn, ve, vd, yaw, nowUtc)) return "send";
+            _manualMoving = true;
+            return null;
+        }
+
+        private bool SendVelocity(double vn, double ve, double vd, double yawDeg, DateTime nowUtc)
+        {
+            bool ok = _link.Send(MavlinkCodec.PositionTargetGlobal(_link.NextSeq(), _link.AutopilotSysId, 1, MavlinkCodec.MaskVelocityYaw,
+                0, 0, 0, vn: (float)vn, ve: (float)ve, vd: (float)vd, yawRad: (float)(yawDeg * Math.PI / 180.0)));
+            if (ok) { _lastManualUtc = nowUtc; VelocityCommandsSent++; }
+            return ok;
+        }
+
+        /// <summary>"up,fwd,left" (Webots keys:) -> flags. Unknown names are ignored.</summary>
+        public static ManualKeys ParseManualKeys(string? csv)
+        {
+            var k = ManualKeys.None;
+            foreach (var part in (csv ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                k |= part.ToLowerInvariant() switch
+                {
+                    "up" => ManualKeys.Up, "down" => ManualKeys.Down, "fwd" => ManualKeys.Forward, "back" => ManualKeys.Back,
+                    "left" => ManualKeys.YawLeft, "right" => ManualKeys.YawRight, _ => ManualKeys.None,
+                };
+            return k;
+        }
+
+        /// <summary>Status text for the flight indicator (display only).</summary>
+        public static string FlightStateText(OwnshipState? s, bool linked)
+        {
+            if (!linked || s == null) return "SITL 미연결";
+            if (!s.Armed) return "지상 · Space=이륙";
+            if (s.RelAltM < 1.0) return s.CustomMode == CopterMode.Land ? "착지" : "시동 · 이륙 준비";
+            return s.CustomMode switch
+            {
+                CopterMode.Land => $"착륙 중 {s.RelAltM:F0}m",
+                CopterMode.Rtl => $"귀환 중 {s.RelAltM:F0}m",
+                _ => $"비행 {s.RelAltM:F0}m {CopterMode.Name(s.CustomMode)}",
+            };
         }
 
         public async Task<string> TakeoffAsync(double altM)

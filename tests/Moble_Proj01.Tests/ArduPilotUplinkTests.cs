@@ -309,32 +309,114 @@ public class ArduPilotUplinkTests
         Assert.Equal(375700000, BitConverter.ToInt32(pos!.Value.Payload, 4));
         Assert.Equal(40f, BitConverter.ToSingle(pos.Value.Payload, 12));
     }
-    // ------------------------------------------------------------------ Space bar / hotkeys
-
-    private static OwnshipState State(bool armed, double relAlt, uint mode) =>
-        new(37.5, 127.0, 50 + relAlt, relAlt, 0, 0, 0, 0, 0, 0, null, null, null, null, null, mode, armed, DateTime.UtcNow);
+    // ------------------------------------------------------------------ manual stick / hotkeys
 
     [Fact]
-    public void SpaceAction_TogglesTakeoffAndLand()
+    public void ManualVelocity_KeysToNedAndYaw()
     {
-        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(null));                        // no SITL state yet
-        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(State(false, 0, CopterMode.Stabilize)));
-        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(State(true, 0.3, CopterMode.Guided))); // armed on the pad
-        Assert.Equal(FlightCommandKind.Land, ArduPilotCommander.SpaceAction(State(true, 30, CopterMode.Guided)));
-        Assert.Equal(FlightCommandKind.Land, ArduPilotCommander.SpaceAction(State(true, 30, CopterMode.Rtl)));
-        Assert.Equal(FlightCommandKind.Takeoff, ArduPilotCommander.SpaceAction(State(true, 12, CopterMode.Land))); // abort landing
+        // heading 90 (east): forward = +E, Space = up (NED vd negative), right = yaw +30
+        var (vn, ve, vd, yaw) = ArduPilotCommander.ManualVelocity(ManualKeys.Forward | ManualKeys.Up | ManualKeys.YawRight,
+            90, 10, speedMps: 5, climbMps: 2.5, descendMps: 1.5, yawStepDeg: 30, maxAltM: 120);
+        Assert.Equal(0, vn, 6); Assert.Equal(5, ve, 6); Assert.Equal(-2.5, vd, 6); Assert.Equal(120, yaw, 6);
+
+        (vn, ve, vd, yaw) = ArduPilotCommander.ManualVelocity(ManualKeys.Back | ManualKeys.Down | ManualKeys.YawLeft,
+            0, 10, 5, 2.5, 1.5, 30, 120);
+        Assert.Equal(-5, vn, 6); Assert.Equal(0, ve, 6); Assert.Equal(1.5, vd, 6); Assert.Equal(330, yaw, 6);
+
+        // Space at the altitude cap: no more climb; nothing held: everything zero, yaw = heading
+        Assert.Equal(0, ArduPilotCommander.ManualVelocity(ManualKeys.Up, 0, 120, 5, 2.5, 1.5, 30, 120).Vd);
+        Assert.Equal((0.0, 0.0, 0.0, 45.0), ArduPilotCommander.ManualVelocity(ManualKeys.None, 45, 10, 5, 2.5, 1.5, 30, 120));
     }
 
     [Theory]
-    [InlineData(System.Windows.Forms.Keys.Space, "space")]
+    [InlineData("up,fwd,left", ManualKeys.Up | ManualKeys.Forward | ManualKeys.YawLeft)]
+    [InlineData("down, back ,right", ManualKeys.Down | ManualKeys.Back | ManualKeys.YawRight)]
+    [InlineData("", ManualKeys.None)]
+    [InlineData("jump,up", ManualKeys.Up)]
+    public void ParseManualKeys_FromWebots(string csv, ManualKeys expected)
+        => Assert.Equal(expected, ArduPilotCommander.ParseManualKeys(csv));
+
+    [Fact]
+    public async Task Loopback_ManualStick_NeedsAndVelocity()
+    {
+        int port = FreePort();
+        using var rx = new MavlinkOwnshipReceiver("127.0.0.1", port);
+        rx.Start();
+        using var ap = new FakeAutopilot(port);
+        var cmd = new ArduPilotCommander(rx);
+
+        ap.Mode = CopterMode.Stabilize; ap.Heartbeat(); ap.Position();
+        await WaitUntil(() => cmd.CanCommand && rx.Latest != null);
+        var now = DateTime.UtcNow;
+
+        // on the ground: nothing held = idle; Space = take-off needed; arrows alone do nothing
+        Assert.Equal("idle", cmd.TrySendManual(ManualKeys.None, now, out var need)); Assert.Equal(ManualNeed.None, need);
+        Assert.Equal("on ground", cmd.TrySendManual(ManualKeys.Up, now, out need)); Assert.Equal(ManualNeed.Takeoff, need);
+        Assert.Equal("on ground", cmd.TrySendManual(ManualKeys.Forward, now, out need)); Assert.Equal(ManualNeed.None, need);
+
+        // airborne in LAND: a stick input takes over -> GUIDED needed (the commander never switches by itself)
+        ap.Armed = true; ap.RelAltMm = 10000; ap.Mode = CopterMode.Land; ap.Heartbeat(); ap.Position();
+        await WaitUntil(() => rx.Latest?.Armed == true && rx.Latest.RelAltM > 9);
+        Assert.Equal("not GUIDED", cmd.TrySendManual(ManualKeys.Up, now, out need)); Assert.Equal(ManualNeed.Guided, need);
+
+        ap.Mode = CopterMode.Guided; ap.Heartbeat();
+        await WaitUntil(() => rx.Latest?.CustomMode == CopterMode.Guided);
+        cmd.BeginTakeoffGuard(30, now); // still lifting off to 30 m (at 10 m) -> wait
+        Assert.Equal("taking off", cmd.TrySendManual(ManualKeys.Up, now, out _));
+        cmd.BeginTakeoffGuard(2.5, now);  // manual lift-off height reached -> released
+
+        // Space held: climb command (vd = -2.5), rate limited to 5 Hz
+        Assert.Null(cmd.TrySendManual(ManualKeys.Up, now, out need));
+        Assert.Equal("rate", cmd.TrySendManual(ManualKeys.Up, now.AddMilliseconds(50), out _));
+        var f = await ap.Expect(MavlinkCodec.MsgSetPositionTargetGlobalInt);
+        Assert.NotNull(f);
+        Assert.Equal(MavlinkCodec.MaskVelocityYaw, BitConverter.ToUInt16(f!.Value.Payload, 48));
+        Assert.Equal(-2.5f, BitConverter.ToSingle(f.Value.Payload, 24));
+
+        // release: exactly one stop command (zero velocity), then idle
+        Assert.Null(cmd.TrySendManual(ManualKeys.None, now.AddMilliseconds(300), out _));
+        var stop = await ap.Expect(MavlinkCodec.MsgSetPositionTargetGlobalInt);
+        Assert.Equal(0f, BitConverter.ToSingle(stop!.Value.Payload, 16));
+        Assert.Equal(0f, BitConverter.ToSingle(stop.Value.Payload, 24));
+        Assert.Equal("idle", cmd.TrySendManual(ManualKeys.None, now.AddMilliseconds(600), out _));
+
+        // X near the ground: land
+        ap.RelAltMm = 1200; ap.Position();
+        await WaitUntil(() => rx.Latest!.RelAltM < 1.5);
+        Assert.Equal("landing", cmd.TrySendManual(ManualKeys.Down, now.AddSeconds(1), out need)); Assert.Equal(ManualNeed.Land, need);
+    }
+
+    [Fact]
+    public void FlightStateText_DisplayOnly()
+    {
+        OwnshipState S(bool armed, double alt, uint mode) =>
+            new(37.5, 127.0, 50 + alt, alt, 0, 0, 0, 0, 0, 0, null, null, null, null, null, mode, armed, DateTime.UtcNow);
+        Assert.Equal("SITL 미연결", ArduPilotCommander.FlightStateText(null, true));
+        Assert.Equal("지상 · Space=이륙", ArduPilotCommander.FlightStateText(S(false, 0, CopterMode.Stabilize), true));
+        Assert.Equal("비행 12m GUIDED", ArduPilotCommander.FlightStateText(S(true, 12, CopterMode.Guided), true));
+        Assert.Equal("착륙 중 5m", ArduPilotCommander.FlightStateText(S(true, 5, CopterMode.Land), true));
+    }
+
+    [Theory]
     [InlineData(System.Windows.Forms.Keys.A, "auto")]
     [InlineData(System.Windows.Forms.Keys.H, "hold")]
     [InlineData(System.Windows.Forms.Keys.R, "rtl")]
     [InlineData(System.Windows.Forms.Keys.F2, "expand")]
     [InlineData(System.Windows.Forms.Keys.M, "expand")]
     [InlineData(System.Windows.Forms.Keys.C, "chat")]
+    [InlineData(System.Windows.Forms.Keys.Space, null)] // Space is a held stick key now, not a one-shot
     [InlineData(System.Windows.Forms.Keys.Z, null)]
-    [InlineData(System.Windows.Forms.Keys.Up, null)] // arrows keep their old meaning (keyboard own-ship without SITL)
     public void Hotkeys_SameNamesAsWebotsKeymap(System.Windows.Forms.Keys key, string? name)
         => Assert.Equal(name, Moble_Proj01.Form.MapView.HotkeyName(key));
+
+    [Theory]
+    [InlineData(System.Windows.Forms.Keys.Space, ManualKeys.Up)]
+    [InlineData(System.Windows.Forms.Keys.X, ManualKeys.Down)]
+    [InlineData(System.Windows.Forms.Keys.Up, ManualKeys.Forward)]
+    [InlineData(System.Windows.Forms.Keys.Down, ManualKeys.Back)]
+    [InlineData(System.Windows.Forms.Keys.Left, ManualKeys.YawLeft)]
+    [InlineData(System.Windows.Forms.Keys.Right, ManualKeys.YawRight)]
+    [InlineData(System.Windows.Forms.Keys.A, ManualKeys.None)]
+    public void ManualKeys_AppKeyboard(System.Windows.Forms.Keys key, ManualKeys expected)
+        => Assert.Equal(expected, Moble_Proj01.Form.MapView.ManualKeyOf(key));
 }

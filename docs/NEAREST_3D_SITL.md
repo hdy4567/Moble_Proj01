@@ -200,29 +200,45 @@ and `MOBLE_MINIMAP_SIZE=WxH` changes its size.
 
 The minimap keeps every function of the full window (`Form/MapView.Compact.cs`):
 
-* a top strip with the AUTO/MANUAL toggle, the Space button (its label shows what Space will do: 이륙 or
-  착륙), CHAT and ⤢ (small ↔ large);
-* small (340×250): a 2-line HUD (ArduPilot mode, altitude, speed, heading / RL source, target, K);
+* a top strip with the AUTO/MANUAL toggle, the flight state (display only: 지상, 비행 12m GUIDED,
+  착륙 중 ...), CHAT and ⤢ (small ↔ large);
+* small (340×250): a 2-line HUD (altitude, speed, heading, target, K / RL source or the manual keys);
 * large (`MOBLE_MINIMAP_SIZE_LARGE`, default 640×470): the full 7-line HUD, with the chat panel on the
   right;
 * the chat panel (log and input) works the same as in the full window, including flight commands.
 
-### Hotkeys (app window and Webots 3D view)
+`--minimap` (or `--minimap-large`) on the app command line starts it as the compact minimap right away; until
+Webots is up it docks to the bottom-right of the screen. `scripts\start_all.ps1` starts SITL (if not running),
+the app with `--minimap` and Webots with `--mode=realtime --fullscreen --batch` (`--batch` = no dialogs that
+wait for OK).
 
-| Key | Action |
+### Flying: MANUAL = the pilot, AUTO = the RL autopilot
+
+MANUAL (keys held = stick, release = stop and hold where it is; app window and Webots 3D view):
+
+| Key (held) | Action |
 | --- | --- |
-| Space | on the ground: take-off to 30 m. In the air: LAND. While landing: climb back to 30 m (GUIDED) |
-| A | AUTO (RL) ↔ MANUAL |
-| H | hold (hover at the current position) |
-| R | RTL |
-| M or F2 | minimap small ↔ large |
-| C | chat panel |
+| Space | climb 2.5 m/s. On the ground: GUIDED, arm, lift off to 2.5 m, then keeps climbing while held |
+| X | descend 1.5 m/s. Below 1.5 m: LAND (touch down, auto disarm) |
+| ↑ / ↓ | forward / back along the heading, 5 m/s (`MOBLE_SITL_MANUAL_SPEED`) |
+| ← / → | yaw left / right |
 
-In the app the keys are ignored while a text box has focus, and auto-repeat is dropped so holding Space
-does not toggle take-off and land. In the Webots 3D view the supervisor reads the keyboard
-(`sim3d/keymap.py`), sends only key-down edges, ignores Ctrl/Alt combinations (Webots shortcuts such as
-Ctrl+R), and posts `{"text":"key:<name>"}` to `POST /command` on a background thread. The reply is
-printed in the Webots console. Bench, capture and synthetic runs do not enable the keyboard.
+One-shot keys: A AUTO ↔ MANUAL, H hold, R RTL, M or F2 minimap size, C chat.
+
+* AUTO: only the RL autopilot flies. Once a goal is set and the drone is on the ground, it takes off to 30 m by
+  itself, then RL flies to the goal. Pressing a flight key in AUTO hands control to the pilot (MANUAL), like
+  stick override on a real drone.
+* The commander never arms or changes mode by itself (`TrySendManual` returns what is needed: take-off,
+  GUIDED or LAND); velocity is sent at 5 Hz, altitude is capped at `MOBLE_SITL_MAX_ALT_M`.
+* App window: held keys are read with `GetAsyncKeyState` only while the app window is active and no text
+  box has focus. Webots: the supervisor (`sim3d/keymap.py`) posts the held set as `keys:up,fwd` when it
+  changes and every 0.3 s while held, from one ordered sender thread; the app drops it after 0.8 s, so a
+  lost release cannot leave the drone moving. One-shot keys are posted as `key:<name>` on the key-down
+  edge. Ctrl/Alt combinations (Webots shortcuts such as Ctrl+R) are ignored. Bench, capture and synthetic
+  runs do not enable the keyboard.
+
+Measured on SITL (2026-12-09, via `keys:` posts like the Webots view sends): Space held 4 s → +6.75 m, and
++3.7 m more in the 3 s after release while the climb decelerated; ↑ held 4 s → 5.02 m/s, 0.01 m/s 4 s after release.
 
 ### Resource-saving techniques (game style)
 

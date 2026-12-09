@@ -2,36 +2,54 @@ using Moble_Proj01.Services;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace Moble_Proj01.Form
 {
     /// <summary>
-    /// Compact minimap with every function + one-key flight hotkeys.
-    ///   Space  take-off / land toggle (ArduPilotCommander.SpaceAction)
-    ///   A      AUTO(RL) ↔ MANUAL          H  hold (hover here)       R  RTL
-    ///   F2     minimap small ↔ large      C  chat panel
-    /// The same hotkeys arrive from the Webots 3D view as POST /command "key:&lt;name&gt;" (nearest_supervisor.py).
+    /// Compact minimap with every function + manual flight keys.
+    ///
+    /// MANUAL mode = the pilot flies (keys HELD = stick, release = stop and hold):
+    ///   Space  climb (on the ground: arm + lift off, then keeps climbing while held)     X  descend (near the ground: land)
+    ///   ↑ / ↓  forward / back along the heading                                         ← / →  yaw
+    /// AUTO mode = only the RL autopilot flies (and takes off by itself once a goal is set). Pressing a flight key in
+    /// AUTO hands control back to the pilot (MANUAL), like stick override on a real drone.
+    /// One-shot keys: A auto↔manual, H hold, R RTL, M/F2 minimap size, C chat.
+    /// From the Webots 3D view the same keys arrive as POST /command "keys:up,fwd" (held set) and "key:auto" (one-shot).
+    /// The take-off/land state is shown in lblFlightState (display only, not a button).
     /// </summary>
     public partial class MapView
     {
-        private Button btnSpace = null!;
+        private Label lblFlightState = null!;
         private Button btnExpand = null!;
         private Label lblMiniHud = null!;
-        private bool _minimapLarge;
+        private bool _minimapLarge = StartMinimapLarge;
         private bool _flightKeyBusy;
+        private System.Windows.Forms.Timer? _manualTimer;
+        private ManualKeys _webotsKeys;
+        private DateTime _webotsKeysUtc = DateTime.MinValue;
+        private DateTime _autoTakeoffNextUtc = DateTime.MinValue;
+        private string _lastManualSkip = "";
         private readonly List<(System.Windows.Forms.Control C, Rectangle Bounds, AnchorStyles Anchor, Font Font)> _savedLayout = new();
 
+        /// <summary>`--minimap` (or `--minimap-large`): start as the compact minimap right away, even before Webots is up.</summary>
+        private static readonly bool StartMinimapLarge = Environment.GetCommandLineArgs().Any(a => a.Equals("--minimap-large", StringComparison.OrdinalIgnoreCase));
+        private static readonly bool StartMinimap = StartMinimapLarge || Environment.GetCommandLineArgs().Any(a => a.Equals("--minimap", StringComparison.OrdinalIgnoreCase));
         private static readonly Size MinimapLargeSize =
             ParseSize(Environment.GetEnvironmentVariable("MOBLE_MINIMAP_SIZE_LARGE"), new Size(640, 470));
         private const int StripH = 24;
         private const int MiniHudH = 34;
+        private const double AutoTakeoffAltM = 30.0;
+        private static readonly TimeSpan WebotsKeysFresh = TimeSpan.FromMilliseconds(800);
 
-        /// <summary>Hotkey names shared by the app keyboard and the Webots bridge ("key:space" ...).</summary>
+        [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
+
+        /// <summary>One-shot hotkeys (app keyboard and Webots "key:&lt;name&gt;").</summary>
         public static string? HotkeyName(Keys key) => key switch
         {
-            Keys.Space => "space",
             Keys.A => "auto",
             Keys.H => "hold",
             Keys.R => "rtl",
@@ -40,23 +58,34 @@ namespace Moble_Proj01.Form
             _ => null,
         };
 
+        /// <summary>Held flight keys -> stick flags.</summary>
+        public static ManualKeys ManualKeyOf(Keys key) => key switch
+        {
+            Keys.Space => ManualKeys.Up,
+            Keys.X => ManualKeys.Down,
+            Keys.Up => ManualKeys.Forward,
+            Keys.Down => ManualKeys.Back,
+            Keys.Left => ManualKeys.YawLeft,
+            Keys.Right => ManualKeys.YawRight,
+            _ => ManualKeys.None,
+        };
+
+        private static readonly Keys[] PolledKeys = { Keys.Space, Keys.X, Keys.Up, Keys.Down, Keys.Left, Keys.Right };
+
         private void InitializeCompactControls()
         {
-            btnSpace = new Button
+            lblFlightState = new Label
             {
-                Text = "SPACE: 이륙",
-                Size = new Size(110, 32),
-                Location = new Point(this.ClientSize.Width - 390, 12),
+                Text = "SITL 미연결",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Size = new Size(150, 32),
+                Location = new Point(this.ClientSize.Width - 430, 12),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                BackColor = Color.FromArgb(234, 88, 12),
+                BackColor = Color.FromArgb(100, 116, 139),
                 ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
                 Font = new Font("맑은 고딕", 9F, FontStyle.Bold),
-                Cursor = Cursors.Hand,
-                TabStop = false
             };
-            btnSpace.FlatAppearance.BorderSize = 0;
-            btnSpace.Click += async (s, e) => await RunHotkeyAsync("space");
 
             btnExpand = new Button
             {
@@ -85,13 +114,114 @@ namespace Moble_Proj01.Form
 
             btnAutoMode.TabStop = false;
             btnToggleChat.TabStop = false;
-            this.Controls.Add(btnSpace);
+            this.Controls.Add(lblFlightState);
             this.Controls.Add(btnExpand);
             this.Controls.Add(lblMiniHud);
-            btnSpace.BringToFront();
+            lblFlightState.BringToFront();
+
+            _manualTimer = new System.Windows.Forms.Timer { Interval = 100 };
+            _manualTimer.Tick += (s, e) => ManualTick();
+            _manualTimer.Start();
+            this.FormClosing += (s, e) => _manualTimer?.Stop();
         }
 
-        // ------------------------------------------------------------------ hotkeys
+        // ------------------------------------------------------------------ manual flight (held keys)
+
+        private ManualKeys LocalHeldKeys()
+        {
+            if (System.Windows.Forms.Form.ActiveForm != this) return ManualKeys.None;   // keys typed into Webots are not ours
+            if (ActiveControl is TextBoxBase) return ManualKeys.None;
+            var k = ManualKeys.None;
+            foreach (var key in PolledKeys)
+                if ((GetAsyncKeyState((int)key) & 0x8000) != 0) k |= ManualKeyOf(key);
+            return k;
+        }
+
+        private void ManualTick()
+        {
+            if (IsDisposed || _commander == null || !_sitlActive) return;
+            var now = DateTime.UtcNow;
+            var keys = LocalHeldKeys();
+            if (now - _webotsKeysUtc < WebotsKeysFresh) keys |= _webotsKeys;
+
+            if (keys != ManualKeys.None && _isAutoMode)
+            {
+                SetAutoMode(false); // stick override: the pilot takes over from the RL autopilot
+                txtChatLog.AppendText("[MANUAL] 조종 키 입력 → MANUAL 모드로 전환 (자동 비행은 A 로 다시 AUTO)\r\n");
+            }
+
+            if (_isAutoMode)
+            {
+                TryAutoTakeoff(now);
+                UpdateFlightIndicator();
+                return;
+            }
+
+            string? skip = _commander.TrySendManual(keys, now, out var need);
+            if (skip != _lastManualSkip && skip is "link" or "taking off" or "landing")
+            {
+                // occasional state lines only (not every tick)
+                if (keys != ManualKeys.None) txtChatLog.AppendText($"[MANUAL] {SkipText(skip)}\r\n");
+            }
+            _lastManualSkip = skip ?? "";
+            if (need != ManualNeed.None && !_flightKeyBusy) _ = RunNeedAsync(need);
+            UpdateFlightIndicator();
+        }
+
+        private static string SkipText(string skip) => skip switch
+        {
+            "link" => "ArduPilot 미연결",
+            "taking off" => "이륙 중… (Space 를 계속 누르면 이어서 상승)",
+            "landing" => "착륙 중",
+            _ => skip,
+        };
+
+        private async Task RunNeedAsync(ManualNeed need)
+        {
+            _flightKeyBusy = true;
+            UpdateFlightIndicator();
+            try
+            {
+                string line = need switch
+                {
+                    ManualNeed.Takeoff => await _commander.TakeoffAsync(_commander.ManualTakeoffAltM),
+                    ManualNeed.Land => await _commander.LandAsync(),
+                    ManualNeed.Guided => await _commander.SetModeAsync(CopterMode.Guided) ? "GUIDED: 수동 조종 시작" : "GUIDED 전환 실패",
+                    _ => "",
+                };
+                if (need == ManualNeed.Takeoff) txtChatLog.AppendText("[MANUAL] 시동 → 이륙 (Space 를 누르고 있는 만큼 상승)\r\n");
+                txtChatLog.AppendText($"[MANUAL] {line}\r\n");
+            }
+            finally { _flightKeyBusy = false; }
+        }
+
+        /// <summary>AUTO only: a goal is set and the drone is on the ground → take off by itself, then RL flies.</summary>
+        private void TryAutoTakeoff(DateTime now)
+        {
+            if (_flightKeyBusy || !_targetLat.HasValue || !_commander.CanCommand || now < _autoTakeoffNextUtc) return;
+            var s = _mavlink.Latest;
+            if (s == null || (s.Armed && s.RelAltM >= 1.0)) return;
+            _autoTakeoffNextUtc = now.AddSeconds(30);
+            txtChatLog.AppendText($"[AUTO] 목적지 설정됨 → 자동 이륙 {AutoTakeoffAltM:F0} m, 이후 강화학습 비행\r\n");
+            _ = RunAutoTakeoffAsync();
+        }
+
+        private async Task RunAutoTakeoffAsync()
+        {
+            _flightKeyBusy = true;
+            try { txtChatLog.AppendText($"[AUTO] {await _commander.TakeoffAsync(AutoTakeoffAltM)}\r\n"); }
+            finally { _flightKeyBusy = false; }
+        }
+
+        /// <summary>Webots "keys:up,fwd" — the set held in the 3D view (re-sent every 0.3 s while held, empty on release).</summary>
+        private void SetWebotsKeys(string csv)
+        {
+            _webotsKeys = ArduPilotCommander.ParseManualKeys(csv);
+            _webotsKeysUtc = DateTime.UtcNow;
+            ManualTick(); // react now, not on the next tick
+        }
+
+        // ------------------------------------------------------------------ one-shot hotkeys
 
         /// <summary>Runs one hotkey (UI thread). Returns the log line.</summary>
         private async Task<string> RunHotkeyAsync(string name)
@@ -99,34 +229,16 @@ namespace Moble_Proj01.Form
             string line;
             switch (name)
             {
-                case "space":
                 case "hold":
                 case "rtl":
                     if (_flightKeyBusy) return "이전 비행 명령 처리 중입니다.";
-                    if (!_commander.CanCommand)
-                    {
-                        line = "ArduPilot 미연결: 비행 명령을 보내지 않았습니다. (scripts\\run_sitl_windows.ps1 실행)";
-                        break;
-                    }
                     _flightKeyBusy = true;
-                    UpdateSpaceButton();
-                    try
-                    {
-                        if (name == "hold") line = await _commander.HoldAsync();
-                        else if (name == "rtl") line = await _commander.RtlAsync();
-                        else if (ArduPilotCommander.SpaceAction(_mavlink.Latest) == FlightCommandKind.Land)
-                            line = await _commander.LandAsync();
-                        else
-                        {
-                            txtChatLog.AppendText("[SITL] 이륙 시퀀스: GUIDED → 시동 → 이륙 ...\r\n");
-                            line = await _commander.TakeoffAsync(30.0);
-                        }
-                    }
+                    try { line = name == "hold" ? await _commander.HoldAsync() : await _commander.RtlAsync(); }
                     finally { _flightKeyBusy = false; }
                     break;
                 case "auto":
                     SetAutoMode(!_isAutoMode);
-                    line = _isAutoMode ? "AUTO (1) 강화학습 모드" : "MANUAL (0) 모드";
+                    line = _isAutoMode ? "AUTO (1) 강화학습 자동 비행" : "MANUAL (0) 수동 조종 (Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전)";
                     break;
                 case "expand":
                     _minimapLarge = !_minimapLarge;
@@ -143,7 +255,7 @@ namespace Moble_Proj01.Form
                     return $"알 수 없는 키: {name}";
             }
             txtChatLog.AppendText($"[KEY {name}] {line}\r\n");
-            UpdateSpaceButton();
+            UpdateFlightIndicator();
             return line;
         }
 
@@ -151,54 +263,56 @@ namespace Moble_Proj01.Form
         {
             if (ActiveControl is TextBoxBase || (txtChatInput != null && txtChatInput.Focused)) return false; // typing
             if ((keyData & (Keys.Control | Keys.Alt)) != 0) return false;
-            string? name = HotkeyName(keyData & Keys.KeyCode);
+            Keys key = keyData & Keys.KeyCode;
+            // flight keys are read as HELD keys by ManualTick; swallow them so buttons do not react to Space.
+            // Arrows keep their old meaning (keyboard own-ship) while SITL is not connected.
+            if (key is Keys.Space or Keys.X) return true;
+            if (_sitlActive && ManualKeyOf(key) != ManualKeys.None) return true;
+            string? name = HotkeyName(key);
             if (name == null) return false;
-            // auto-repeat (lParam bit 30 = key was already down): holding Space must not ping-pong take-off/land
-            if ((msg.LParam.ToInt64() & 0x40000000) != 0) return true;
+            if ((msg.LParam.ToInt64() & 0x40000000) != 0) return true; // auto-repeat
             _ = RunHotkeyAsync(name);
             return true;
         }
 
-        /// <summary>Space button label follows the state: what will Space do now?</summary>
-        private void UpdateSpaceButton()
+        /// <summary>Flight state indicator (display only) + the 2-line minimap HUD.</summary>
+        private void UpdateFlightIndicator()
         {
-            if (btnSpace == null) return;
+            if (lblFlightState == null) return;
             var s = _sitlActive ? _mavlink.Latest : null;
-            string what = _flightKeyBusy ? "처리중…"
-                : ArduPilotCommander.SpaceAction(s) == FlightCommandKind.Land ? "착륙" : "이륙";
-            string text = (_minimapMode ? "␣ " : "SPACE: ") + what;
-            if (btnSpace.Text != text) btnSpace.Text = text;
             bool linked = _commander != null && _commander.CanCommand;
-            btnSpace.BackColor = !linked
-                ? Color.FromArgb(100, 116, 139)
-                : what == "착륙" ? Color.FromArgb(220, 38, 38) : Color.FromArgb(234, 88, 12);
+            string text = _flightKeyBusy ? "처리중…" : ArduPilotCommander.FlightStateText(s, linked);
+            if (lblFlightState.Text != text) lblFlightState.Text = text;
+            lblFlightState.BackColor = !linked || s == null ? Color.FromArgb(100, 116, 139)
+                : s.CustomMode is CopterMode.Land or CopterMode.Rtl ? Color.FromArgb(220, 38, 38)
+                : s.Armed && s.RelAltM >= 1.0 ? Color.FromArgb(22, 163, 74)
+                : Color.FromArgb(234, 88, 12);
 
             if (lblMiniHud != null && lblMiniHud.Visible)
             {
-                string mode = s != null ? CopterMode.Name(s.CustomMode) + (s.Armed ? " ARMED" : "") : "SITL -";
-                string alt = s != null ? $"{s.RelAltM:F0}m {s.GroundSpeedMps:F1}m/s" : "";
-                string src = !_isAutoMode ? "MANUAL" : _lastCommand?.ActiveSource ?? "AUTO";
+                string alt = s != null ? $"{s.RelAltM:F0}m {s.GroundSpeedMps:F1}m/s" : "SITL -";
+                string src = !_isAutoMode ? "MANUAL Space↑ X↓ ↑↓ ←→" : _lastCommand?.ActiveSource ?? "AUTO";
                 string tgt = _targetLat.HasValue ? "TGT set" : "TGT -";
-                lblMiniHud.Text = $"{mode} {alt} HDG {mainTrack:000}\r\n{src} | {tgt} | K {_lastNearest.Count}";
+                lblMiniHud.Text = $"{alt} HDG {mainTrack:000} | {tgt} | K {_lastNearest.Count}\r\n{src}";
             }
         }
 
         // ------------------------------------------------------------------ compact minimap layout
 
-        /// <summary>Keeps the AUTO / Space / chat buttons, a 2-line HUD (full HUD when large) and the chat panel.</summary>
+        /// <summary>Keeps AUTO / flight state / chat, a 2-line HUD (full HUD when large) and the chat panel.</summary>
         private void EnterCompactOverlay()
         {
             _savedLayout.Clear();
-            foreach (var c in new System.Windows.Forms.Control[] { btnAutoMode, btnToggleChat, btnSpace, pnlTelemetryHud, pnlChatbot, txtChatLog, txtChatInput, btnChatSend })
+            foreach (var c in new System.Windows.Forms.Control[] { btnAutoMode, btnToggleChat, lblFlightState, pnlTelemetryHud, pnlChatbot, txtChatLog, txtChatInput, btnChatSend })
                 _savedLayout.Add((c, c.Bounds, c.Anchor, c.Font));
-            foreach (var c in new System.Windows.Forms.Control[] { btnAutoMode, btnToggleChat, btnSpace, pnlTelemetryHud, pnlChatbot })
+            foreach (var c in new System.Windows.Forms.Control[] { btnAutoMode, btnToggleChat, lblFlightState, pnlTelemetryHud, pnlChatbot })
                 c.Anchor = AnchorStyles.Top | AnchorStyles.Left; // positions are set explicitly in LayoutMinimap
             var small = new Font("맑은 고딕", 7.5F, FontStyle.Bold);
             btnAutoMode.Font = small;
             btnToggleChat.Font = small;
-            btnSpace.Font = small;
+            lblFlightState.Font = small;
             btnToggleChat.Text = "CHAT";
-            btnAutoMode.Visible = btnToggleChat.Visible = btnSpace.Visible = btnExpand.Visible = true;
+            btnAutoMode.Visible = btnToggleChat.Visible = lblFlightState.Visible = btnExpand.Visible = true;
             LayoutMinimap();
         }
 
@@ -214,7 +328,7 @@ namespace Moble_Proj01.Form
             btnToggleChat.Text = "ATC CHATBOT";
             btnExpand.Visible = false;
             lblMiniHud.Visible = false;
-            UpdateSpaceButton();
+            UpdateFlightIndicator();
         }
 
         private void LayoutMinimap()
@@ -226,8 +340,8 @@ namespace Moble_Proj01.Form
 
             // top strip
             btnAutoMode.Bounds = new Rectangle(4, 2, 104, StripH - 2);
-            btnSpace.Bounds = new Rectangle(112, 2, 78, StripH - 2);
-            btnToggleChat.Bounds = new Rectangle(194, 2, 50, StripH - 2);
+            lblFlightState.Bounds = new Rectangle(112, 2, 112, StripH - 2);
+            btnToggleChat.Bounds = new Rectangle(228, 2, 50, StripH - 2);
             btnExpand.Bounds = new Rectangle(w - 30, 2, 26, StripH - 2);
             btnExpand.Text = _minimapLarge ? "⤡" : "⤢";
 
@@ -254,9 +368,9 @@ namespace Moble_Proj01.Form
             pnlChatbot.Bounds = new Rectangle(w - cw - 4, StripH + 2, cw, ch);
             LayoutChatPanel();
 
-            foreach (var c in new System.Windows.Forms.Control[] { pnlChatbot, pnlTelemetryHud, lblMiniHud, btnAutoMode, btnSpace, btnToggleChat, btnExpand })
+            foreach (var c in new System.Windows.Forms.Control[] { pnlChatbot, pnlTelemetryHud, lblMiniHud, btnAutoMode, lblFlightState, btnToggleChat, btnExpand })
                 c.BringToFront();
-            UpdateSpaceButton();
+            UpdateFlightIndicator();
         }
 
         private void LayoutChatPanel()

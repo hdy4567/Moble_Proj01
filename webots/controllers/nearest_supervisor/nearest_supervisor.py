@@ -225,19 +225,25 @@ def main():
     if args.capture:
         os.makedirs(args.capture, exist_ok=True)
 
-    # 3D view keyboard -> app hotkeys (Space take-off/land, A auto, H hold, R rtl, M minimap size, C chat).
+    # 3D view keyboard -> app. Manual stick (held): Space up, X down, arrows forward/back/yaw.
+    # One-shot: A auto/manual, H hold, R rtl, M minimap size, C chat.
     # Interactive runs only: the bench/capture runs must not send commands to the app.
     keyboard = None
+    held_sender = None
     key_edges = keymap.KeyEdges()
     if not (args.bench or args.capture or args.duration) and source_name == "shm/http":
         keyboard = sup.getKeyboard()
         keyboard.enable(dt_ms)
-        print("keys: Space=take-off/land  A=auto/manual  H=hold  R=rtl  M=minimap size  C=chat", flush=True)
+        held_sender = keymap.HeldSender()
+        print("MANUAL (hold): Space=up  X=down  Up/Down=forward/back  Left/Right=yaw | "
+              "A=auto/manual  H=hold  R=rtl  M=minimap size  C=chat", flush=True)
 
     while sup.step(dt_ms) != -1:
         now = time.time()
         if keyboard is not None:
-            for name in key_edges.update(keymap.read_keys(keyboard)):
+            fired, held = key_edges.update(keymap.read_keys(keyboard))
+            held_sender.set(held)
+            for name in fired:
                 keymap.post_hotkey(name, on_reply=lambda n, r: print(f"[key {n}] {r}", flush=True))
         if now - last_read >= read_period:
             last_read = now

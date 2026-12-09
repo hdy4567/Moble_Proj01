@@ -330,18 +330,19 @@ namespace Moble_Proj01.Form
                 }
             }
 
-            bool want = MinimapEnabled && !_minimapSuspended && _webotsHwnd != IntPtr.Zero;
+            // --minimap: compact from the start; until Webots is up it docks to the screen's bottom-right
+            bool want = MinimapEnabled && !_minimapSuspended && (_webotsHwnd != IntPtr.Zero || StartMinimap);
             if (want && !_minimapMode) EnterMinimapMode();
             else if (!want && _minimapMode) ExitMinimapMode();
 
             if (!_minimapMode) return;
-            if (MinimapDocker.IsMinimized(_webotsHwnd))
+            if (_webotsHwnd != IntPtr.Zero && MinimapDocker.IsMinimized(_webotsHwnd))
             {
                 if (Visible) Hide();
                 return;
             }
             if (!Visible) Show();
-            var view = MinimapDocker.Find3DViewRect(_webotsHwnd);
+            var view = _webotsHwnd != IntPtr.Zero ? MinimapDocker.Find3DViewRect(_webotsHwnd) : Screen.FromControl(this).WorkingArea;
             var pos = MinimapDocker.DockPosition(view, Size, MinimapMargin);
             if (Location != pos) Location = pos;
         }
@@ -519,7 +520,8 @@ namespace Moble_Proj01.Form
                 return base.ProcessCmdKey(ref msg, keyData);
             }
 
-            // Space(이륙/착륙) · A(AUTO↔MANUAL) · H(정지) · R(귀환) · F2(미니맵 크게) · C(채팅) — MapView.Compact.cs
+            // 수동 조종(누르고 있는 동안): Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전 (SITL 연결 시)
+            // 단발 키: A(AUTO↔MANUAL) · H(정지) · R(귀환) · M/F2(미니맵 크기) · C(채팅) — MapView.Compact.cs
             if (TryHandleHotkey(ref msg, keyData)) return true;
 
             Keys key = keyData & Keys.KeyCode;
@@ -631,7 +633,7 @@ namespace Moble_Proj01.Form
             gMapControl1.MouseDoubleClick += (s, me) =>
             {
                 if (_minimapMode) _minimapSuspended = true;
-                else if (_webotsHwnd != IntPtr.Zero) _minimapSuspended = false;
+                else if (_webotsHwnd != IntPtr.Zero || StartMinimap) _minimapSuspended = false;
                 MinimapTick();
             };
             this.FormClosing += (s, ev) => _minimapTimer?.Stop();
@@ -1039,7 +1041,7 @@ namespace Moble_Proj01.Form
                 string first = near.Count > 0 ? $" 1st {near[0].Flight.Callsign} {near[0].DistanceKm:F1}km {near[0].Flight.SynthTempC:F0}°C[SYNTH]" : "";
                 lblHudNearest.Text = $"NEAREST-K: {near.Count}/{_nearestSelector.K} trk {_tracker.Count}{(_nearestShm != null ? " shm" : "")}{first}";
             }
-            UpdateSpaceButton(); // Space 버튼 라벨(이륙/착륙) + 미니맵 2줄 HUD
+            UpdateFlightIndicator(); // 비행 상태 표시(이륙/비행/착륙, 표시 전용) + 미니맵 2줄 HUD
 
             if (!_isAutoMode)
             {
@@ -1238,6 +1240,13 @@ namespace Moble_Proj01.Form
             {
                 try
                 {
+                    if (text.StartsWith("keys:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // held flight keys in the Webots 3D view (manual stick), no chat log: it repeats every 0.3 s
+                        SetWebotsKeys(text.Substring(5));
+                        tcs.TrySetResult("ok");
+                        return;
+                    }
                     if (text.StartsWith("key:", StringComparison.OrdinalIgnoreCase))
                     {
                         // hotkeys from the Webots 3D view (nearest_supervisor.py keyboard → POST /command)
