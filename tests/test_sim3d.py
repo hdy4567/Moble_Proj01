@@ -246,3 +246,30 @@ def test_jet_model_is_valid_webots_vrml():
     assert area > 0  # counter-clockwise seen from above -> top face visible
     fin = jet_model._ifs(*jet_model.fin(+1), True, solid=False)
     assert "0 1 2 3 -1 3 2 1 0 -1" in fin  # thin plate emitted in both windings
+
+
+def _point_in_polygon(p, poly):
+    x, y = p
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def test_jet_marker_paint_and_thermal_accents():
+    from sim3d import jet_model
+    node = jet_model.aircraft_node(2, rl.PARK)
+    near = jet_model.near_shapes("DEF AC2_APP X", "USE AC2_APP")
+    # the supervisor's fallback reads the FIRST Shape of the NEAR group -> it must be the thermal one
+    assert near.startswith("Shape { appearance DEF AC2_APP")
+    assert near.count(jet_model.PAINT_BODY) == 3          # body + 2 fins in marker graphite
+    assert jet_model.PAINT_SPINE in near and jet_model.PAINT_CANOPY in near
+    assert near.count("USE AC2_APP") == 4                 # 2 fin tips + 2 exhaust glows
+    assert node.count("DEF AC2_APP") == 1
+    # accent strips stay on the aircraft skin (inside the top-down outline), both sides
+    av, af = jet_model.accents()
+    outline = jet_model.outline()
+    assert len(af) == len(jet_model.ACCENT_QUADS) * 2 * 2
+    assert all(_point_in_polygon((x, y), outline) for x, y, _ in av)
+    assert all(abs(z) > 0.06 for _, _, z in av)          # proud of the body faces: no z-fighting

@@ -149,7 +149,12 @@ powershell -ExecutionPolicy Bypass -File scripts\run_sitl_wsl.ps1
   Mavic 2 PRO is the own drone, moved to the SITL position by the supervisor.
   `moble_mavic_bench.wbt` is the same world with an extra top camera, used for benchmarks.
 * **Jet model:** `sim3d/jet_model.py` builds the jets as a stealth-fighter silhouette (body, spine,
-  canted twin fins, canopy), in the same style as the G-map markers.
+  canted twin fins, canopy), in the same style as the G-map markers. Up close (NEAR LOD) it is painted like the
+  dark-grey 2D marker (graphite body, near-black spine and canopy) and the synthetic-temperature colour is only on
+  the wing/tailplane leading edges, the fin tips and the exhaust glow. Far away (MID LOD) the flat silhouette
+  stays fully temperature-coloured so it is visible through the fog.
+
+  ![NEAR jet: marker paint with thermal accents](img/marker_jet_near.png)
 * **Scale rule** (`sim3d/scaling.py`): positions are converted to ENU relative to the own aircraft,
   then compressed:
   * horizontal: `d' = 20·ln(1 + d / 1 km)`;
