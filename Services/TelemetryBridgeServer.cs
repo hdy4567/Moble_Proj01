@@ -23,12 +23,17 @@ namespace Moble_Proj01.Services
         private CancellationTokenSource? _cts;
 
         private readonly Func<object?>? _nearestProvider;
+        private readonly Func<string, Task<string>>? _commandHandler;
 
         /// <param name="nearestProvider">Returns the latest immutable nearest-K payload (read-only GET /aircraft/nearest).</param>
-        public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/", Func<object?>? nearestProvider = null)
+        /// <param name="commandHandler">POST /command {"text": "..."}: the same text commands as the chat box (flight
+        /// commands go to ArduPilot). Loopback only, like the rest of the bridge. Null = route disabled (404).</param>
+        public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/", Func<object?>? nearestProvider = null,
+            Func<string, Task<string>>? commandHandler = null)
         {
             _engine = engine;
             _nearestProvider = nearestProvider;
+            _commandHandler = commandHandler;
             var uri = new Uri(prefix);
             _address = IPAddress.TryParse(uri.Host, out var ip) ? ip : IPAddress.Loopback;
             _port = uri.Port > 0 ? uri.Port : 18080;
@@ -97,15 +102,19 @@ namespace Moble_Proj01.Services
                     string body = string.Empty;
                     if (contentLength > 0)
                     {
-                        char[] buf = new char[contentLength];
-                        int totalRead = 0;
-                        while (totalRead < contentLength)
+                        // Content-Length counts BYTES; a UTF-8 body (e.g. Korean) has fewer chars than bytes, so count
+                        // the bytes of what was read instead of waiting for contentLength chars (that never arrive).
+                        var sb = new StringBuilder();
+                        char[] buf = new char[Math.Min(contentLength, 8192)];
+                        int bytesRead = 0;
+                        while (bytesRead < contentLength)
                         {
-                            int n = await reader.ReadAsync(buf, totalRead, contentLength - totalRead).ConfigureAwait(false);
+                            int n = await reader.ReadAsync(buf, 0, Math.Min(buf.Length, contentLength - bytesRead)).ConfigureAwait(false);
                             if (n <= 0) break;
-                            totalRead += n;
+                            sb.Append(buf, 0, n);
+                            bytesRead += Encoding.UTF8.GetByteCount(buf, 0, n);
                         }
-                        body = new string(buf, 0, totalRead);
+                        body = sb.ToString();
                     }
 
                     if (method == "GET" && path == "/telemetry")
@@ -128,6 +137,26 @@ namespace Moble_Proj01.Services
                             await WriteHttpJsonAsync(stream, 503, "Service Unavailable", new { error = "nearest set not ready" }).ConfigureAwait(false);
                         else
                             await WriteHttpJsonAsync(stream, 200, "OK", payload).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (path == "/command" && _commandHandler != null)
+                    {
+                        if (method != "POST")
+                        {
+                            await WriteHttpJsonAsync(stream, 405, "Method Not Allowed", new { error = "POST only" }).ConfigureAwait(false);
+                            return;
+                        }
+                        using var cdoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+                        string? text = cdoc.RootElement.TryGetProperty("text", out var tProp) && tProp.ValueKind == JsonValueKind.String
+                            ? tProp.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(text) || text.Length > 200)
+                        {
+                            await WriteHttpJsonAsync(stream, 400, "Bad Request", new { error = "body must be {\"text\": \"...\"} (1-200 chars)" }).ConfigureAwait(false);
+                            return;
+                        }
+                        string reply = await _commandHandler(text).ConfigureAwait(false);
+                        await WriteHttpJsonAsync(stream, 200, "OK", new { ok = true, reply }).ConfigureAwait(false);
                         return;
                     }
 
