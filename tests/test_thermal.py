@@ -115,3 +115,61 @@ def test_metrics_recall_precision_bearing_error():
     assert s["recall"] == 0.5 and s["precision"] == 0.5
     assert s["bearing_err_mean_deg"] == pytest.approx(0.5)
     assert s["per_range"]["0-5km"]["recall"] == 1.0 and s["per_range"]["20-60km"]["recall"] == 0.0
+
+
+# ------------------------------------------------------------------ supervisor glue with a mocked Webots API
+def _sensor_with_fake_webots(testbed=True):
+    import os
+    import sys
+    from unittest import mock
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "webots", "controllers", "nearest_supervisor"))
+    import thermal_sensor as ts
+    from sim3d.render_logic import RenderPlanner
+    sup = mock.MagicMock()
+    cam = sup.getDevice.return_value
+    cam.getWidth.return_value, cam.getHeight.return_value, cam.getFov.return_value = W, H, FOV
+    cam_node = sup.getFromDevice.return_value
+    cam_node.getPosition.return_value = [0.0, 0.0, 30.0]
+    cam_node.getOrientation.return_value = R_NORTH
+    cam.getRecognitionSegmentationImage.return_value = _seg_with_squares([(160, 100, 4, 220)])
+    sup.getTime.return_value = 0.064
+    s = ts.ThermalSensor(sup, 32, RenderPlanner(pool_size=0), [], 450.0, post=False, testbed=testbed)
+    return ts, sup, s
+
+
+def test_testbed_node_is_its_own_jet():
+    import os
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "webots", "controllers", "nearest_supervisor"))
+    import thermal_sensor as ts
+    n = ts.testbed_node()
+    assert n.startswith("DEF TESTBED Solid") and 'name "testbed"' in n and "recognitionColors" in n
+
+
+def test_sensor_init_and_step_draw_hud_label_and_window():
+    ts, sup, s = _sensor_with_fake_webots()
+    s.toggle_window()
+    s.step(1.0, (0.0, 0.0, 30.0), 0.0, None)
+    assert s.frames == 1
+    assert sup.setLabel.called and "THERMAL 1 trk" in sup.setLabel.call_args[0][1]
+    assert "TEST BED" in sup.setLabel.call_args[0][1]
+    assert s.display.imagePaste.called              # thermal window painted
+    trans = s.boxes[0][0]
+    # (the mock returns one node for every HUD DEF) at least one box was moved onto the line of sight
+    assert any(c[0][0][2] > -100 for c in trans.setSFVec3f.call_args_list)
+
+
+def test_fragmented_near_jet_is_one_blob():
+    """Fuselage + two detached wings + tail (gaps of 2-3 px), like a near jet in the segmentation image."""
+    a = np.zeros((H, W, 4), np.uint8)
+    a[100:140, 156:164, :3] = 200      # fuselage
+    a[118:124, 120:153, :3] = 200      # left wing, 3 px gap
+    a[118:124, 167:200, :3] = 200      # right wing, 3 px gap
+    a[142:146, 150:170, :3] = 200      # tail, 2 px gap
+    blobs = th.detect_blobs(th.image_from_segmentation(a.tobytes(), W, H, np.random.default_rng(3)))
+    assert len(blobs) == 1
+
+
+def test_two_separate_aircraft_stay_two():
+    img = th.image_from_segmentation(_seg_with_squares([(80, 80, 6, 200), (200, 160, 6, 200)]), W, H, np.random.default_rng(4))
+    assert len(th.detect_blobs(img)) == 2

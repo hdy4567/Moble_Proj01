@@ -67,6 +67,9 @@ class Blob:
 def detect_blobs(img: np.ndarray, threshold: int = THRESHOLD, min_area: int = MIN_AREA_PX) -> List[Blob]:
     """Threshold + connected components (OpenCV) -> hot blobs, largest first."""
     _, bw = cv2.threshold(img, threshold, 255, cv2.THRESH_BINARY)
+    # close small gaps first: a near jet's thin wings / tail otherwise come out as separate blobs (measured 2026-12-09:
+    # one test-bed jet at ~20 m gave up to 17 tracks)
+    bw = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     n, labels, stats, cent = cv2.connectedComponentsWithStats(bw, connectivity=8)
     out: List[Blob] = []
     for i in range(1, n):
@@ -76,7 +79,22 @@ def detect_blobs(img: np.ndarray, threshold: int = THRESHOLD, min_area: int = MI
         peak = int(img[labels == i].max())
         out.append(Blob(float(cent[i][0]), float(cent[i][1]), bw_, bh_, area, peak))
     out.sort(key=lambda b: -b.area)
-    return out
+    return _merge_nested(out)
+
+
+def _merge_nested(blobs: List[Blob], pad: float = 0.15) -> List[Blob]:
+    """Drop blobs whose centre lies inside a larger blob's box (padded): parts of one aircraft, not another one."""
+    kept: List[Blob] = []
+    for b in blobs:  # largest first
+        inside = False
+        for k in kept:
+            px, py = k.w * pad + 2, k.h * pad + 2
+            if abs(b.cx - k.cx) <= k.w / 2 + px and abs(b.cy - k.cy) <= k.h / 2 + py:
+                inside = True
+                break
+        if not inside:
+            kept.append(b)
+    return kept
 
 
 def focal_px(width: int, fov_rad: float) -> float:

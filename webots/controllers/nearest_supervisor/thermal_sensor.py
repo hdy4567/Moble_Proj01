@@ -23,7 +23,7 @@ import numpy as np
 
 from sim3d import thermal as th
 from sim3d import scaling
-from sim3d.render_logic import HIDDEN
+from sim3d.render_logic import HIDDEN, PARK
 from sim3d import jet_model
 
 SENSOR_URL = "http://127.0.0.1:18080/sensor"
@@ -38,6 +38,12 @@ def _box_node(i: int) -> str:
             f"appearance DEF HUD{i}_MAT Appearance {{ material Material {{ diffuseColor 0 0 0 emissiveColor 0 1 0 }} }} "
             f"geometry IndexedLineSet {{ coord Coordinate {{ point [ 0 -0.5 -0.5, 0 0.5 -0.5, 0 0.5 0.5, 0 -0.5 0.5 ] }} "
             f"coordIndex [ 0 1 2 3 0 -1 ] }} }} ] }}")
+
+
+def testbed_node() -> str:
+    """The test-bed jet: same model as the pooled jets, own DEF/name, NOT fed by the data (demo of "unidentified")."""
+    return (jet_model.aircraft_node(90, PARK).replace("DEF AC90 ", f"DEF {TESTBED_DEF} ")
+            .replace('name "ac90"', 'name "testbed"'))
 
 
 def _yaw_pitch_axis_angle(yaw: float, pitch: float) -> list:
@@ -90,8 +96,7 @@ class ThermalSensor:
         # test bed: one jet drawn in 3D but NOT in the data feed -> must come out "unidentified" (and "closing")
         self.testbed = None
         if testbed:
-            root.importMFNodeFromString(-1, jet_model.aircraft_node(90).replace("DEF AC90 ", f"DEF {TESTBED_DEF} ")
-                                        .replace('name "ac90"', 'name "testbed"'))
+            root.importMFNodeFromString(-1, testbed_node())
             tb = sup.getFromDef(TESTBED_DEF)
             ch = tb.getField("children")
             ch.getMFNode(0).getField("translation").setSFVec3f([0, 0, 0])   # NEAR LOD on
