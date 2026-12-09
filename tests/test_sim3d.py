@@ -239,7 +239,8 @@ def test_jet_model_is_valid_webots_vrml():
     from sim3d import jet_model
     node = jet_model.aircraft_node(3, rl.PARK)
     assert "solid" not in node  # Webots' IndexedFaceSet has no `solid` field
-    assert "DEF AC3 Pose" in node and "DEF AC3_APP" in node
+    assert "DEF AC3 Solid" in node and "DEF AC3_APP" in node
+    assert "recognitionColors" in node and "boundingObject" not in node and "physics" not in node  # thermal-paintable, still kinematic
     pts = jet_model.outline()
     assert jet_model.polygon_area(pts) > 0  # counter-clockwise seen from above -> top face visible
     thin = jet_model._ifs([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [[0, 1, 2, 3]], True, solid=False)

@@ -1,4 +1,4 @@
-using GMap.NET;
+﻿using GMap.NET;
 using GMap.NET.MapProviders;
 using GMap.NET.Projections;
 using GMap.NET.WindowsForms;
@@ -211,7 +211,7 @@ namespace Moble_Proj01.Form
             _avoidanceEngine = new AvoidanceEngine();
             _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
             _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload,
-                commandHandler: HandleBridgeCommandAsync);
+                commandHandler: HandleBridgeCommandAsync, sensorHandler: HandleSensorFrame);
 
             InitializeAiOverlayControls();
             this.FormClosing += (s, e) =>
@@ -400,6 +400,7 @@ namespace Moble_Proj01.Form
                 using var pen = new Pen(ThermalColormap.FromTemp(e.Flight.SynthTempC), 2.5f);
                 g.DrawEllipse(pen, p.X - 11, p.Y - 11, 22, 22);
             }
+            DrawSensorOverlay(g, cx, cy);
         }
 
         private void SyncMarkers()

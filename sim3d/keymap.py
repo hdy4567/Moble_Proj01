@@ -28,6 +28,7 @@ KEYMAP = {  # one-shot
     ord("R"): "rtl",
     ord("M"): "expand",
     ord("C"): "chat",
+    ord("T"): "thermal",  # local: thermal window on/off (handled by the supervisor, not sent to the app)
 }
 
 MANUAL_KEYS = {  # held

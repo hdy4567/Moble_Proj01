@@ -163,15 +163,30 @@ DEF FOREST Forest {
 DEF OWN Mavic2Pro {
   translation 0 0 0.1
   rotation 0 0 1 3.141590777218456
-  controller "<none>"
-  cameraSlot [ ]
-}
-DEF SUPERVISOR Robot {
-  translation 0 0 100
-  rotation 0 1 0 1.5708
-  name "nearest_supervisor"
+  # the own drone is also the supervisor: its gimbal carries the forward thermal camera (coredocs 12.4), and a
+  # robot's devices can only be read by its own controller
   controller "nearest_supervisor"
-  controllerArgs [ ]
   supervisor TRUE
-  children [ ]
+  cameraSlot [
+    Camera {
+      name "thermal"
+      fieldOfView 1.2217
+      width 320
+      height 240
+      near 0.5
+      far 1000
+      recognition Recognition {
+        maxRange 1000
+        segmentation TRUE
+        frameThickness 0
+      }
+    }
+  ]
+  bodySlot [
+    Display {
+      name "thermal_view"
+      width 320
+      height 240
+    }
+  ]
 }

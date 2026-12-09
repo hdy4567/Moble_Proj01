@@ -131,6 +131,12 @@ def parse_args(argv):
     p.add_argument("--screenshot", default="", help="save main view (+ _topcam) PNG at the end of --bench")
     p.add_argument("--free-cam", action="store_true", help="do not drive the chase camera (mouse-controlled view)")
     p.add_argument("--duration", type=float, default=0.0, help="quit after N seconds (non-bench runs)")
+    p.add_argument("--no-sensor", action="store_true", help="thermal camera off (camera FPS-cost baseline)")
+    p.add_argument("--sensor-period", type=int, default=64, help="thermal frame period, ms")
+    p.add_argument("--sensor-eval", default="", help="append sensor metrics JSON (recall/precision/bearing error) here at the end")
+    p.add_argument("--testbed-unidentified", action="store_true",
+                   help="TEST: draw one extra jet that is NOT in the data feed (expected to be classified unidentified)")
+    p.add_argument("--window", action="store_true", help="thermal window on at start (key T toggles)")
     return p.parse_args(argv)
 
 
@@ -203,6 +209,17 @@ def main():
         pool = [PoolNode(sup, i) for i in range(k)]
 
     planner = RenderPlanner(pool_size=k, optimized=optimized, z_floor=AIRCRAFT_MIN_Z)
+
+    # forward thermal sensor (main world only: the Mavic's cameraSlot has the "thermal" camera)
+    sensor = None
+    if optimized and not args.no_sensor and sup.getDevice("thermal") is not None:
+        from thermal_sensor import ThermalSensor  # noqa: E402 (same folder)
+        sensor = ThermalSensor(sup, dt_ms, planner, pool, DRAW_DIST if fog is not None else 0.0,
+                               period_ms=args.sensor_period, post=(source_name == "shm/http"),
+                               testbed=args.testbed_unidentified)
+        if args.window:
+            sensor.toggle_window()
+    last_snap_own = None
     last_read = 0.0
     read_period = 0.1  # data side at 10 Hz like the C# writer
     naive_nodes: dict = {}
@@ -244,6 +261,10 @@ def main():
             fired, held = key_edges.update(keymap.read_keys(keyboard))
             held_sender.set(held)
             for name in fired:
+                if name == "thermal":
+                    if sensor is not None:
+                        sensor.toggle_window()
+                    continue
                 keymap.post_hotkey(name, on_reply=lambda n, r: print(f"[key {n}] {r}", flush=True))
         if now - last_read >= read_period:
             last_read = now
@@ -252,6 +273,7 @@ def main():
                 planner.ingest(snap, now)
                 # own drone: real-scale position over the map relative to the first fix (SITL home), clamped to the map
                 o = snap.own
+                last_snap_own = o
                 if home is None or (o.lat == 0 and o.lng == 0):
                     # SITL: the first fix is on the ground. Synthetic own ship has no take-off: show it hovering.
                     home = (o.lat, o.lng, o.alt_m - (SYNTH_HOVER_M if source_name.startswith("synthetic") else 0.0))
@@ -303,6 +325,9 @@ def main():
                     if pn.lod == MID and pn.pos is not None:
                         pn.mid_rot.setSFRotation(rl.billboard_tilt(pn.pos, pn.yaw, eye))
 
+        if sensor is not None and (bench_t0 is not None or not args.bench):
+            sensor.step(now, own_world, own_yaw, last_snap_own)
+
         drawn = sum(1 for s in planner.slots if s.icao24 is not None and s.lod != HIDDEN)
         max_drawn = max(max_drawn, drawn)
 
@@ -311,6 +336,9 @@ def main():
             capture_i += 1
 
         if args.duration and time.perf_counter() - t_start >= args.duration:
+            if sensor is not None and args.sensor_eval:
+                with open(args.sensor_eval, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"label": args.label, "k": k, "app_reply": sensor.app_reply, **sensor.summary()}) + "\n")
             if args.screenshot:
                 sup.exportImage(args.screenshot, 90)
                 sup.step(dt_ms)
@@ -353,7 +381,13 @@ def main():
                         "max_drawn": max_drawn, "field_updates": planner.stats["updates"],
                         "skipped_clean": planner.stats["skipped_clean"], "skipped_slice": planner.stats["skipped_slice"],
                         "procs": [p.name() for p in cpu_procs],
+                        "thermal_camera": sensor is not None,
                     }
+                    if sensor is not None:
+                        result["sensor"] = sensor.summary()
+                        if args.sensor_eval:
+                            with open(args.sensor_eval, "a", encoding="utf-8") as f:
+                                f.write(json.dumps({"label": args.label, "k": k, **result["sensor"]}) + "\n")
                     os.makedirs(os.path.dirname(args.bench_out), exist_ok=True)
                     with open(args.bench_out, "a", encoding="utf-8") as f:
                         f.write(json.dumps(result) + "\n")

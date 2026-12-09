@@ -24,13 +24,15 @@ namespace Moble_Proj01.Services
 
         private readonly Func<object?>? _nearestProvider;
         private readonly Func<string, Task<string>>? _commandHandler;
+        private readonly Func<string, object>? _sensorHandler;
 
         /// <param name="nearestProvider">Returns the latest immutable nearest-K payload (read-only GET /aircraft/nearest).</param>
         /// <param name="commandHandler">POST /command {"text": "..."}: the same text commands as the chat box (flight
         /// commands go to ArduPilot). Loopback only, like the rest of the bridge. Null = route disabled (404).</param>
         public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/", Func<object?>? nearestProvider = null,
-            Func<string, Task<string>>? commandHandler = null)
+            Func<string, Task<string>>? commandHandler = null, Func<string, object>? sensorHandler = null)
         {
+            _sensorHandler = sensorHandler;
             _engine = engine;
             _nearestProvider = nearestProvider;
             _commandHandler = commandHandler;
@@ -157,6 +159,31 @@ namespace Moble_Proj01.Services
                         }
                         string reply = await _commandHandler(text).ConfigureAwait(false);
                         await WriteHttpJsonAsync(stream, 200, "OK", new { ok = true, reply }).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (path == "/sensor" && _sensorHandler != null)
+                    {
+                        // POST /sensor: thermal-camera detections from the Webots supervisor (coredocs 12.5). The reply
+                        // carries the app's classification (matched / unidentified / closing) so the HUD can colour boxes.
+                        if (method != "POST")
+                        {
+                            await WriteHttpJsonAsync(stream, 405, "Method Not Allowed", new { error = "POST only" }).ConfigureAwait(false);
+                            return;
+                        }
+                        if (contentLength > 65536)
+                        {
+                            await WriteHttpJsonAsync(stream, 413, "Payload Too Large", new { error = "max 64 KB" }).ConfigureAwait(false);
+                            return;
+                        }
+                        object res;
+                        try { res = _sensorHandler(body); }
+                        catch (Exception ex) when (ex is JsonException or FormatException or InvalidOperationException or KeyNotFoundException)
+                        {
+                            await WriteHttpJsonAsync(stream, 400, "Bad Request", new { error = ex.Message }).ConfigureAwait(false);
+                            return;
+                        }
+                        await WriteHttpJsonAsync(stream, 200, "OK", res).ConfigureAwait(false);
                         return;
                     }
 

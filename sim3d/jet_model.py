@@ -322,11 +322,13 @@ def mid_shape(app_use: str) -> str:
 
 
 def aircraft_node(i: int, park: Vec3) -> str:
-    """Pooled aircraft: DEF AC{i} Pose { NEAR group, MID group }; both start parked (hidden)."""
+    """Pooled aircraft: DEF AC{i} Solid { NEAR group, MID group }; both start parked (hidden).
+    A Solid (not a Pose) only so the thermal camera's recognition can paint it: recognitionColors = SYNTH temperature
+    grey (sim3d/thermal.py). No physics, no boundingObject: still kinematic and collision-free."""
     app = (f"DEF AC{i}_APP PBRAppearance {{ baseColor 0.5 0.5 0.5 emissiveColor 0.5 0.5 0.5 emissiveIntensity 1 "
            f"roughness 1 metalness 0 }}")
     use = f"USE AC{i}_APP"
     px, py, pz = park
-    return (f"DEF AC{i} Pose {{ translation {px} {py} {pz} children [ "
+    return (f"DEF AC{i} Solid {{ name \"ac{i}\" recognitionColors [ 0.5 0.5 0.5 ] translation {px} {py} {pz} children [ "
             f"Pose {{ children [ {near_shapes(app, use)} ] }} "
             f"Pose {{ translation {px} {py} {pz} children [ {mid_shape(use)} ] }} ] }}")
