@@ -375,6 +375,46 @@ namespace Moble_Proj01.Services
             return null;
         }
 
+        /// <summary>Send a parabolic defense-intercept velocity command toward a waypoint.</summary>
+        public string? TrySendDefenseVelocity(double headingDeg, double speedMps, double targetAltM, DateTime nowUtc)
+        {
+            var s = _link.Latest;
+            if (!CanCommand || s == null) return "link";
+            if (!s.Armed || s.RelAltM < 2.0) return "not airborne";
+            if (s.CustomMode != CopterMode.Guided) return "not GUIDED";
+            if (TakeoffInProgress(s.RelAltM, nowUtc)) return "taking off";
+            if ((nowUtc - _lastVelocityUtc).TotalSeconds < VelocityPeriodSec) return "rate";
+
+            double rad = headingDeg * Math.PI / 180.0;
+            double spd = Math.Clamp(speedMps, 0.0, MaxSpeedMps);
+            float vd = (float)HoldAltitudeVd(s.RelAltM, Math.Clamp(targetAltM, 2.0, MaxAltM));
+            bool ok = _link.Send(MavlinkCodec.PositionTargetGlobal(_link.NextSeq(), _link.AutopilotSysId, 1, MavlinkCodec.MaskVelocityYaw,
+                0, 0, 0, vn: (float)(spd * Math.Cos(rad)), ve: (float)(spd * Math.Sin(rad)), vd: vd, yawRad: (float)rad));
+            if (!ok) return "send";
+            _lastVelocityUtc = nowUtc;
+            VelocityCommandsSent++;
+            LastRlHeadingDeg = headingDeg;
+            LastRlSpeedMps = spd;
+            LastRlSource = "DEFENSE";
+            return null;
+        }
+
+        /// <summary>Hover in place at current position/altitude during Defense mode.</summary>
+        public string? TrySendDefenseHold(DateTime nowUtc)
+        {
+            var s = _link.Latest;
+            if (!CanCommand || s == null) return "link";
+            if (!s.Armed || s.RelAltM < 2.0) return "not airborne";
+            if (s.CustomMode != CopterMode.Guided) return "not GUIDED";
+            if ((nowUtc - _lastVelocityUtc).TotalSeconds < VelocityPeriodSec) return "rate";
+
+            if (!SendPosition(s.Lat, s.Lng, s.RelAltM)) return "send";
+            _lastVelocityUtc = nowUtc;
+            LastRlSpeedMps = 0;
+            LastRlSource = "DEFENSE_HOLD";
+            return null;
+        }
+
         public double LastRlHeadingDeg { get; private set; } = double.NaN;
         public double LastRlSpeedMps { get; private set; }
         public double LastGoalDistM { get; private set; } = double.NaN;
