@@ -213,7 +213,7 @@ namespace Moble_Proj01.Form
             _avoidanceEngine = new AvoidanceEngine();
             _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
             _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload,
-                commandHandler: HandleBridgeCommandAsync, sensorHandler: HandleSensorFrame);
+                commandHandler: HandleBridgeCommandAsync, sensorHandler: HandleSensorFrame, webotsInputStats: WebotsInputStats);
 
             InitializeAiOverlayControls();
             this.FormClosing += (s, e) =>
@@ -636,6 +636,7 @@ namespace Moble_Proj01.Form
 
             // Nearest-K 공유 메모리 (Webots supervisor 가 읽음), SITL MAVLink 수신, 100ms 추측 항법 타이머
             try { _nearestShm = NearestSharedMemory.CreateWriter(); } catch { _nearestShm = null; }
+            StartWebotsInput(); // Webots -> app held keys: shared memory + event (MapView.WebotsInput.cs)
             _mavlink.Start();
             _commander = new ArduPilotCommander(_mavlink);
             _commander.Log += line => AppendChatLineSafe(line); // ACK/STATUSTEXT → 채팅 로그

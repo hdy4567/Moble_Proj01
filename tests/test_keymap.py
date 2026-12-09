@@ -48,9 +48,9 @@ def test_read_keys_drains_until_minus_one():
     assert keymap.read_keys(Kb([])) == []
 
 
-def test_held_sender_order_keepalive_and_release():
+def test_held_http_sender_order_keepalive_and_release():
     posted = []
-    s = keymap.HeldSender(keepalive=0.05, post=posted.append)
+    s = keymap.HeldKeysHttpSender(keepalive=0.05, post=posted.append)
     s.set("up")
     time.sleep(0.2)                     # held -> re-sent as keepalive
     s.set("")                           # release -> sent once, then quiet

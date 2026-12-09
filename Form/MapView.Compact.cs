@@ -225,10 +225,14 @@ namespace Moble_Proj01.Form
             finally { _flightKeyBusy = false; }
         }
 
-        /// <summary>Webots "keys:up,fwd" — the set held in the 3D view (re-sent every 0.3 s while held, empty on release).</summary>
-        private void SetWebotsKeys(string csv)
+        /// <summary>Webots "keys:up,fwd" over HTTP (fallback when the shared memory path is not available).</summary>
+        private void SetWebotsKeys(string csv) => SetWebotsKeys(ArduPilotCommander.ParseManualKeys(csv));
+
+        /// <summary>The set held in the 3D view (re-sent every 0.3 s while held, empty on release). Shared memory event
+        /// (MapView.WebotsInput.cs) or HTTP fallback.</summary>
+        private void SetWebotsKeys(ManualKeys keys)
         {
-            _webotsKeys = ArduPilotCommander.ParseManualKeys(csv);
+            _webotsKeys = keys;
             _webotsKeysUtc = DateTime.UtcNow;
             ManualTick(); // react now, not on the next tick
         }
