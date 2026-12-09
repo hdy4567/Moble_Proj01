@@ -32,8 +32,8 @@ namespace Moble_Proj01.Services
         public TimeSpan TakeoffGuardMax { get; set; } = TimeSpan.FromSeconds(60);
 
         public double MaxAltM { get; set; } = EnvDouble("MOBLE_SITL_MAX_ALT_M", 120.0);
-        public double MaxSpeedMps { get; set; } = EnvDouble("MOBLE_SITL_MAX_SPEED", 12.0);
-        public double CruiseSpeedMps { get; set; } = EnvDouble("MOBLE_SITL_CRUISE", 8.0);
+        public double MaxSpeedMps { get; set; } = EnvDouble("MOBLE_SITL_MAX_SPEED", 350.0);
+        public double CruiseSpeedMps { get; set; } = EnvDouble("MOBLE_SITL_CRUISE", 220.0);
         public double MaxGotoKm { get; set; } = EnvDouble("MOBLE_SITL_MAX_GOTO_KM", 50.0);
         public double VelocityPeriodSec { get; set; } = 0.5;
         /// <summary>Drone-scale arrival radius (the RL engine's own "goal reached" is 2 km, built for aircraft).</summary>
