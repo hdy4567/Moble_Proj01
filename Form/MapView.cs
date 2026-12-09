@@ -735,11 +735,14 @@ namespace Moble_Proj01.Form
             };
         }
 
+        private static readonly bool EnableBumffercar = false;
+
         /// <summary>
         /// 위도/경도 오차 범위 0.3도 내에 들어오는 항공기 를 식별하여 맵과 딕셔너리에서 영구 제거
         /// </summary>
         private void Bumffercar()
         {
+            if (!EnableBumffercar) return;
             double mainLat = gMapControl1.Position.Lat;
             double mainLng = gMapControl1.Position.Lng;
             double range = 0.3;

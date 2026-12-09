@@ -305,8 +305,8 @@ public class ArduPilotUplinkTests
         var p = vel!.Value.Payload;
         Assert.Equal(MavlinkCodec.MaskVelocityYaw, BitConverter.ToUInt16(p, 48));
         double vn = BitConverter.ToSingle(p, 16), ve = BitConverter.ToSingle(p, 20);
-        // heading 90 (east) + 15 = 105 deg at cruise 8 m/s
-        Assert.Equal(8.0, Math.Sqrt(vn * vn + ve * ve), 3);
+        // heading 90 (east) + 15 = 105 deg at cruise 220 m/s
+        Assert.Equal(220.0, Math.Sqrt(vn * vn + ve * ve), 3);
         Assert.Equal(105.0, (Math.Atan2(ve, vn) * 180 / Math.PI + 360) % 360, 3);
 
         // hard interlock still acts without a goal (avoidance first)
