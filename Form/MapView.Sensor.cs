@@ -55,16 +55,35 @@ namespace Moble_Proj01.Form
                     g.DrawEllipse(pen, p.X - 16, p.Y - 16, 32, 32);
                     continue;
                 }
-                // unidentified: a camera gives bearing only (no range) -> diamond on the bearing line at 70 % of the wedge
+                // unidentified: a camera gives bearing only (no range) -> marker on the bearing line at 70 % of the wedge
                 double rad = t.BearingDeg * Math.PI / 180.0;
                 float px = cx + (float)(Math.Sin(rad) * r * 0.7), py = cy - (float)(Math.Cos(rad) * r * 0.7);
                 using (var pen = new Pen(Color.FromArgb(160, col), 1f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash })
                     g.DrawLine(pen, cx, cy, px, py);
-                var pts = new[] { new PointF(px, py - 9), new PointF(px + 9, py), new PointF(px, py + 9), new PointF(px - 9, py) };
-                using (var b = new SolidBrush(col)) g.FillPolygon(b, pts);
+                // owner decision 2026-12-09 (coredocs 17, Q1 = a): the unidentified symbol is the base fighter marker
+                // (same image as data aircraft, others.png) tinted yellow / red, instead of a diamond
+                DrawTintedMarker(g, others, px, py, 26f, col);
                 using var f = new Font("Segoe UI", 8f, FontStyle.Bold);
-                g.DrawString(t.Closing ? $"? {t.TtcS:F0}s" : "?", f, Brushes.Black, px - 4, py - 7);
+                using var lb = new SolidBrush(col);
+                g.DrawString(t.Closing ? $"? {t.TtcS:F0}s" : "?", f, lb, px + 13, py - 8);
             }
+        }
+        /// <summary>Draw a marker bitmap centred at (x, y), recoloured to <paramref name="tint"/> (alpha kept).</summary>
+        private static void DrawTintedMarker(Graphics g, Image img, float x, float y, float size, Color tint)
+        {
+            var cm = new System.Drawing.Imaging.ColorMatrix(new[]
+            {
+                new float[] { 0, 0, 0, 0, 0 },
+                new float[] { 0, 0, 0, 0, 0 },
+                new float[] { 0, 0, 0, 0, 0 },
+                new float[] { 0, 0, 0, 1, 0 },
+                new float[] { tint.R / 255f, tint.G / 255f, tint.B / 255f, 0, 1 },
+            });
+            using var ia = new System.Drawing.Imaging.ImageAttributes();
+            ia.SetColorMatrix(cm);
+            float h = size * img.Height / Math.Max(1, img.Width);
+            g.DrawImage(img, new[] { new PointF(x - size / 2, y - h / 2), new PointF(x + size / 2, y - h / 2), new PointF(x - size / 2, y + h / 2) },
+                new RectangleF(0, 0, img.Width, img.Height), GraphicsUnit.Pixel, ia);
         }
     }
 }

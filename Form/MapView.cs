@@ -403,7 +403,6 @@ namespace Moble_Proj01.Form
                 using var pen = new Pen(ThermalColormap.FromTemp(e.Flight.SynthTempC), 2.5f);
                 g.DrawEllipse(pen, p.X - 11, p.Y - 11, 22, 22);
             }
-            DrawSensorOverlay(g, cx, cy);
         }
 
         private void SyncMarkers()
@@ -672,6 +671,9 @@ namespace Moble_Proj01.Form
                     SetTargetCoordinates(targetPt.Lat, targetPt.Lng);
                 }
             };
+
+            // sensor symbols after the dark-map ColorMatrix: inside Paint the filter turned yellow into light blue
+            gMapControl1.PaintAfterFilter += (s, pe) => DrawSensorOverlay(pe.Graphics, gMapControl1.Width / 2f, gMapControl1.Height / 2f);
 
             gMapControl1.Paint += (s, pe) =>
             {
@@ -1623,11 +1625,15 @@ namespace Moble_Proj01.Form
         /// <summary>false = skip the full-frame ColorMatrix pass (minimap mode saves a bitmap alloc + filter per paint).</summary>
         public bool FilterEnabled { get; set; } = true;
 
+        /// <summary>Drawn AFTER the dark-map ColorMatrix: symbols whose colour must stay exact (sensor yellow/red).</summary>
+        public event PaintEventHandler? PaintAfterFilter;
+
         protected override void OnPaint(PaintEventArgs e)
         {
             if (!FilterEnabled || this.Width <= 0 || this.Height <= 0)
             {
                 base.OnPaint(e);
+                PaintAfterFilter?.Invoke(this, e);
                 return;
             }
 
@@ -1658,6 +1664,7 @@ namespace Moble_Proj01.Form
                     e.Graphics.DrawImage(bmp, new Rectangle(0, 0, this.Width, this.Height), 0, 0, this.Width, this.Height, GraphicsUnit.Pixel, ia);
                 }
             }
+            PaintAfterFilter?.Invoke(this, e);
         }
     }
 }
