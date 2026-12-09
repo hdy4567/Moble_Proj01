@@ -519,7 +519,10 @@ namespace Moble_Proj01.Form
 
         private void Move(ref double latitude, ref double longitude)
         {
-
+            if (_flightMode == FlightMode.Defense)
+            {
+                Defense_Move(ref latitude, ref longitude);
+            }
         }
 
 
@@ -819,7 +822,7 @@ namespace Moble_Proj01.Form
                 Cursor = Cursors.Hand
             };
             btnAutoMode.FlatAppearance.BorderSize = 0;
-            btnAutoMode.Click += (s, e) => SetAutoMode(!_isAutoMode);
+            btnAutoMode.Click += (s, e) => CycleFlightMode();
 
             btnToggleChat = new Button
             {
@@ -1296,13 +1299,7 @@ namespace Moble_Proj01.Form
 
         private void SetAutoMode(bool isAuto)
         {
-            _isAutoMode = isAuto;
-            btnAutoMode.Text = _isAutoMode ? "MODE: AUTO (1)" : "MODE: MANUAL (0)";
-            btnAutoMode.BackColor = _isAutoMode
-                ? Color.FromArgb(14, 165, 233)
-                : Color.FromArgb(71, 85, 105);
-            _avoidanceEngine.TryUpdateParams(null, _isAutoMode ? AvoidanceMode.Auto : AvoidanceMode.Manual, out _);
-            UpdateTelemetryHud();
+            SetFlightMode(isAuto ? FlightMode.Auto : FlightMode.Manual);
         }
 
         private void HandleOfflineChatCommandAndTelemetry(string query)
@@ -1315,6 +1312,13 @@ namespace Moble_Proj01.Form
             {
                 SetAutoMode(false);
                 txtChatLog.AppendText("[ATC:LOCAL] MANUAL (0) 모드로 전환했습니다.\r\n");
+                return;
+            }
+
+            if (lower.Contains("방호") || lower.Contains("defense"))
+            {
+                SetFlightMode(FlightMode.Defense);
+                txtChatLog.AppendText("[ATC:LOCAL] DEFENSE (2) 방호 모드로 전환했습니다.\r\n");
                 return;
             }
 

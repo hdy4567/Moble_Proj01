@@ -140,16 +140,27 @@ namespace Moble_Proj01.Form
 
         private void ManualTick()
         {
-            if (IsDisposed || _commander == null || !_sitlActive) return;
+            if (IsDisposed || _commander == null) return;
             var now = DateTime.UtcNow;
             var keys = LocalHeldKeys();
             if (now - _webotsKeysUtc < WebotsKeysFresh) keys |= _webotsKeys;
 
-            if (keys != ManualKeys.None && _isAutoMode)
+            if (keys != ManualKeys.None && _flightMode != FlightMode.Manual)
             {
-                SetAutoMode(false); // stick override: the pilot takes over from the RL autopilot
+                SetFlightMode(FlightMode.Manual); // stick override: the pilot takes over from AUTO/DEFENSE
                 txtChatLog.AppendText("[MANUAL] 조종 키 입력 → MANUAL 모드로 전환 (자동 비행은 A 로 다시 AUTO)\r\n");
             }
+
+            if (_flightMode == FlightMode.Defense)
+            {
+                double lat = gMapControl1.Position.Lat;
+                double lng = gMapControl1.Position.Lng;
+                Move(ref lat, ref lng);
+                if (_sitlActive) UpdateFlightIndicator();
+                return;
+            }
+
+            if (!_sitlActive) return;
 
             if (_isAutoMode)
             {
@@ -238,8 +249,13 @@ namespace Moble_Proj01.Form
                     finally { _flightKeyBusy = false; }
                     break;
                 case "auto":
-                    SetAutoMode(!_isAutoMode);
-                    line = _isAutoMode ? "AUTO (1) 강화학습 자동 비행" : "MANUAL (0) 수동 조종 (Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전)";
+                    CycleFlightMode();
+                    line = _flightMode switch
+                    {
+                        FlightMode.Auto => "AUTO (1) 강화학습 자동 비행",
+                        FlightMode.Defense => "DEFENSE (2) 방호 모드 (포물선 요격)",
+                        _ => "MANUAL (0) 수동 조종 (Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전)"
+                    };
                     break;
                 case "expand":
                     _minimapLarge = !_minimapLarge;
