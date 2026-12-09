@@ -370,3 +370,23 @@ The tests cover:
 * the scale rule, LOD, pooling, dirty flags, time slicing, fade-in and interpolation;
 * the billboard tilt;
 * the jet model's VRML validity.
+
+## Virtual test bed (practice traffic, removable)
+
+Real OpenSky traffic is usually 10–30 km away and much faster than the drone, so reaching it takes many minutes.
+The virtual test bed spawns scripted aircraft 1–3 km around the own drone, anchored at its position and heading
+when the scenario starts. Off by default.
+
+| Scenario | Aircraft |
+|---|---|
+| `headon` | 3 km ahead, coming straight at the drone, 60 m/s |
+| `crossing` | 2.5 km at 60° right, crossing right → left, 50 m/s |
+| `overtake` | 1 km behind, same heading, 25 m/s, 30 m higher |
+| `mix` | the three above + a slow aircraft 1.5 km front-left |
+
+* Start: chat or `POST :18080/command` `testbed headon` (… `crossing`, `overtake`, `mix`), or env `MOBLE_TESTBED=mix`.
+* Stop: `testbed off` removes every virtual aircraft at once. Running a scenario again restarts it from the current position.
+* Virtual aircraft are ordinary `DTO_flight`s merged into the predicted set every tick, so the minimap, collision
+  check, RL avoidance, nearest-K shared memory and the Webots 3D view all see them. Ids start with `tb-`, callsigns with `TEST`.
+* **Removing it:** delete `Services/VirtualTestbed.cs`, `Form/MapView.Testbed.cs`,
+  `tests/Moble_Proj01.Tests/VirtualTestbedTests.cs` and the three lines marked `VIRTUAL TESTBED HOOK` in `Form/MapView.cs`.

@@ -293,6 +293,7 @@ namespace Moble_Proj01.Form
                 if (destroyedFlights.Contains(f.icao24)) continue;
                 dict[f.icao24] = f;
             }
+            MergeTestbed(dict, now); // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
             this.flight_Dict = dict;
 
             // 2. 예측 위치 기준 전역 공간 인덱스 R-Tree 재빌드
@@ -752,6 +753,7 @@ namespace Moble_Proj01.Form
 
             foreach (var flight in candidateFlights)
             {
+                if (TestbedSurvivesCollision(flight, mainLat, mainLng)) continue; // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
                 if (Math.Abs(flight.Latitude - mainLat) < range && Math.Abs(flight.Longitude - mainLng) < range)
                 {
                     toRemoveKeys.Add(flight.icao24);
@@ -1301,6 +1303,8 @@ namespace Moble_Proj01.Form
         private void HandleOfflineChatCommandAndTelemetry(string query)
         {
             string lower = query.ToLowerInvariant();
+
+            if (TryHandleTestbedCommand(query)) return; // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
 
             if (lower.Contains("수동") || lower.Contains("manual"))
             {
