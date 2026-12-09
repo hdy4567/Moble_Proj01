@@ -159,6 +159,13 @@ def test_sensor_init_and_step_draw_hud_label_and_window():
     assert any(c[0][0][2] > -100 for c in trans.setSFVec3f.call_args_list)
 
 
+def test_hint_label_under_thermal_window():
+    ts, sup, s = _sensor_with_fake_webots(testbed=False)
+    hint = [c for c in sup.setLabel.call_args_list if c[0][0] == 1]
+    assert hint and hint[0][0][1] == "T를 눌러, 기체를 확인하세요"
+    assert hint[0][0][3] > 0.2   # y below the top-left thermal window
+
+
 def test_fragmented_near_jet_is_one_blob():
     """Fuselage + two detached wings + tail (gaps of 2-3 px), like a near jet in the segmentation image."""
     a = np.zeros((H, W, 4), np.uint8)

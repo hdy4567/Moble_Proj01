@@ -213,7 +213,7 @@ namespace Moble_Proj01.Form
             _avoidanceEngine = new AvoidanceEngine();
             _avoidanceEngine.OnCommandComputed += AvoidanceEngine_OnCommandComputed;
             _telemetryBridge = new TelemetryBridgeServer(_avoidanceEngine, nearestProvider: () => _nearestPayload,
-                commandHandler: HandleBridgeCommandAsync, sensorHandler: HandleSensorFrame);
+                commandHandler: HandleBridgeCommandAsync, sensorHandler: HandleSensorFrame, webotsInputStats: WebotsInputStats);
 
             InitializeAiOverlayControls();
             this.FormClosing += (s, e) =>
@@ -403,7 +403,6 @@ namespace Moble_Proj01.Form
                 using var pen = new Pen(ThermalColormap.FromTemp(e.Flight.SynthTempC), 2.5f);
                 g.DrawEllipse(pen, p.X - 11, p.Y - 11, 22, 22);
             }
-            DrawSensorOverlay(g, cx, cy);
         }
 
         private void SyncMarkers()
@@ -637,6 +636,7 @@ namespace Moble_Proj01.Form
 
             // Nearest-K 공유 메모리 (Webots supervisor 가 읽음), SITL MAVLink 수신, 100ms 추측 항법 타이머
             try { _nearestShm = NearestSharedMemory.CreateWriter(); } catch { _nearestShm = null; }
+            StartWebotsInput(); // Webots -> app held keys: shared memory + event (MapView.WebotsInput.cs)
             _mavlink.Start();
             _commander = new ArduPilotCommander(_mavlink);
             _commander.Log += line => AppendChatLineSafe(line); // ACK/STATUSTEXT → 채팅 로그
@@ -672,6 +672,9 @@ namespace Moble_Proj01.Form
                     SetTargetCoordinates(targetPt.Lat, targetPt.Lng);
                 }
             };
+
+            // sensor symbols after the dark-map ColorMatrix: inside Paint the filter turned yellow into light blue
+            gMapControl1.PaintAfterFilter += (s, pe) => DrawSensorOverlay(pe.Graphics, gMapControl1.Width / 2f, gMapControl1.Height / 2f);
 
             gMapControl1.Paint += (s, pe) =>
             {
@@ -1623,11 +1626,15 @@ namespace Moble_Proj01.Form
         /// <summary>false = skip the full-frame ColorMatrix pass (minimap mode saves a bitmap alloc + filter per paint).</summary>
         public bool FilterEnabled { get; set; } = true;
 
+        /// <summary>Drawn AFTER the dark-map ColorMatrix: symbols whose colour must stay exact (sensor yellow/red).</summary>
+        public event PaintEventHandler? PaintAfterFilter;
+
         protected override void OnPaint(PaintEventArgs e)
         {
             if (!FilterEnabled || this.Width <= 0 || this.Height <= 0)
             {
                 base.OnPaint(e);
+                PaintAfterFilter?.Invoke(this, e);
                 return;
             }
 
@@ -1658,6 +1665,7 @@ namespace Moble_Proj01.Form
                     e.Graphics.DrawImage(bmp, new Rectangle(0, 0, this.Width, this.Height), 0, 0, this.Width, this.Height, GraphicsUnit.Pixel, ia);
                 }
             }
+            PaintAfterFilter?.Invoke(this, e);
         }
     }
 }

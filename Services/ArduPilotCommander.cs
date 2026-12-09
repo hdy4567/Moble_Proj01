@@ -123,6 +123,7 @@ namespace Moble_Proj01.Services
         public double ManualPeriodSec { get; set; } = 0.2;
         private bool _manualMoving;
         private DateTime _lastManualUtc = DateTime.MinValue;
+        private ManualKeys _lastManualKeys;
 
         /// <summary>Held keys -> NED velocity + yaw. Forward/back along the heading, Space up, X down, ←/→ yaw.</summary>
         public static (double Vn, double Ve, double Vd, double YawDeg) ManualVelocity(
@@ -155,6 +156,7 @@ namespace Moble_Proj01.Services
             {
                 if (!_manualMoving) return "idle";
                 _manualMoving = false;
+                _lastManualKeys = ManualKeys.None;
                 if (!airborne || s.CustomMode != CopterMode.Guided) return "idle";
                 return SendVelocity(0, 0, 0, s.HeadingDeg, nowUtc) ? null : "send"; // stop + hold here
             }
@@ -175,11 +177,13 @@ namespace Moble_Proj01.Services
                 need = ManualNeed.Guided;
                 return "not GUIDED";
             }
-            if ((nowUtc - _lastManualUtc).TotalSeconds < ManualPeriodSec) return "rate";
+            // a change of the held set goes out at once (event); only repeats of the same set are rate limited
+            if (keys == _lastManualKeys && (nowUtc - _lastManualUtc).TotalSeconds < ManualPeriodSec) return "rate";
             var (vn, ve, vd, yaw) = ManualVelocity(keys, s.HeadingDeg, s.RelAltM, Math.Min(ManualSpeedMps, MaxSpeedMps),
                 ManualClimbMps, ManualDescendMps, ManualYawStepDeg, MaxAltM);
             if (!SendVelocity(vn, ve, vd, yaw, nowUtc)) return "send";
             _manualMoving = true;
+            _lastManualKeys = keys;
             return null;
         }
 

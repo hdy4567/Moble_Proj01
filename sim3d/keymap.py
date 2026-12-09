@@ -1,12 +1,13 @@
-"""Webots 3D view keyboard -> app (POST 127.0.0.1:18080/command).
+"""Webots 3D view keyboard -> app.
 
 Same keys as the WinForms app (Form/MapView.Compact.cs); the 3D view is the main screen, so the operator does not
 have to click the minimap first.
 
-Manual stick (MANUAL mode, keys HELD = move, release = stop and hold) -> {"text": "keys:up,fwd"}:
+Manual stick (MANUAL mode, keys HELD = move, release = stop and hold):
   Space up (on the ground: arm + lift off)   X down (near the ground: land)   Up/Down forward/back   Left/Right yaw
-  The held set is sent when it changes and re-sent every KEEPALIVE_S while not empty; the app drops it after 0.8 s,
-  so a lost "release" can never leave the drone flying on its own.
+  Default: shared memory Moble_Proj01_WebotsIn + event (sim3d/webots_input_shm.py). Fallback: POST /command
+  {"text": "keys:up,fwd"} (HeldKeysHttpSender). Either way the held set is sent when it changes and re-sent every
+  KEEPALIVE_S while not empty; the app drops it after 0.8 s, so a lost "release" can never leave the drone flying.
 One-shot keys (key-down edge only) -> {"text": "key:<name>"}:
   A auto<->manual   H hold   R RTL   M minimap small<->large   C chat
 Ctrl/Alt combinations are Webots shortcuts (Ctrl+R = reset) and are ignored.
@@ -103,9 +104,12 @@ def post_hotkey(name: str, url: str = COMMAND_URL, timeout: float = 90.0,
     return t
 
 
-class HeldSender:
-    """One background thread posts the latest held set: at once on a change, then every KEEPALIVE_S while not empty.
-    A single sender keeps the order (a stale "held" can never arrive after the "release")."""
+class HeldKeysHttpSender:
+    """HTTP fallback (no shared memory): one background thread posts the latest held set, at once on a change, then
+    every KEEPALIVE_S while not empty. A single sender keeps the order (a stale "held" can never arrive after the
+    "release"). The default path is sim3d.webots_input_shm.HeldKeysShmPublisher (see held_keys_publisher())."""
+
+    transport = "http"
 
     def __init__(self, url: str = COMMAND_URL, keepalive: float = KEEPALIVE_S, timeout: float = 2.0,
                  post: Optional[Callable[[str], None]] = None) -> None:
@@ -125,6 +129,9 @@ class HeldSender:
                 self._state = csv
                 self._dirty = True
                 self._cv.notify()
+
+    def tick(self) -> None:
+        """Keepalive runs on the sender thread; nothing to do per step."""
 
     def stop(self) -> None:
         with self._cv:
@@ -147,3 +154,14 @@ class HeldSender:
                     self.sent.append(state)
                 except Exception:
                     pass  # app down: the next keepalive retries
+
+
+def held_keys_publisher(prefer_shm: bool = True):
+    """Shared memory + event when available (Windows, app or Webots may start first), else the HTTP sender.
+    Both expose set(csv), tick() (call every step) and stop()."""
+    if prefer_shm:
+        from sim3d import webots_input_shm
+        pub = webots_input_shm.open_publisher()
+        if pub is not None:
+            return pub
+    return HeldKeysHttpSender()

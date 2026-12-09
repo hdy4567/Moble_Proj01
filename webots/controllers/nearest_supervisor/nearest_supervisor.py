@@ -246,20 +246,22 @@ def main():
     # One-shot: A auto/manual, H hold, R rtl, M minimap size, C chat.
     # Interactive runs only: the bench/capture runs must not send commands to the app.
     keyboard = None
-    held_sender = None
+    held_keys = None
     key_edges = keymap.KeyEdges()
     if not (args.bench or args.capture or args.duration) and source_name == "shm/http":
         keyboard = sup.getKeyboard()
         keyboard.enable(dt_ms)
-        held_sender = keymap.HeldSender()
-        print("MANUAL (hold): Space=up  X=down  Up/Down=forward/back  Left/Right=yaw | "
+        # held stick keys: shared memory + event (default) or HTTP fallback; one-shot keys stay HTTP (they get a reply)
+        held_keys = keymap.held_keys_publisher()
+        print(f"MANUAL (hold, {held_keys.transport}): Space=up  X=down  Up/Down=forward/back  Left/Right=yaw | "
               "A=auto/manual  H=hold  R=rtl  M=minimap size  C=chat", flush=True)
 
     while sup.step(dt_ms) != -1:
         now = time.time()
         if keyboard is not None:
             fired, held = key_edges.update(keymap.read_keys(keyboard))
-            held_sender.set(held)
+            held_keys.set(held)
+            held_keys.tick()
             for name in fired:
                 if name == "thermal":
                     if sensor is not None:
