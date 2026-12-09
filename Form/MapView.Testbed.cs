@@ -8,7 +8,7 @@ namespace Moble_Proj01.Form
 {
     /// <summary>
     /// VIRTUAL TESTBED glue (see Services/VirtualTestbed.cs). Removable: delete this file, VirtualTestbed.cs and the
-    /// two lines marked "VIRTUAL TESTBED HOOK" in MapView.cs.
+    /// three lines marked "VIRTUAL TESTBED HOOK" in MapView.cs.
     /// Chat: "testbed headon" | "testbed crossing" | "testbed overtake" | "testbed mix" | "testbed off"
     /// Env : MOBLE_TESTBED=headon|crossing|overtake|mix  (starts on the first tick, anchored at the own drone)
     /// </summary>
@@ -48,6 +48,14 @@ namespace Moble_Proj01.Form
                 AppendChatLineSafe($"[TESTBED] {ex.Message}");
             }
         }
+
+        /// <summary>
+        /// The legacy collision check (Bumffercar) "eats" everything within 0.3 deg (~33 km), which would delete the
+        /// virtual aircraft the moment they spawn. Virtual aircraft only collide inside VirtualTestbed.CollisionM.
+        /// </summary>
+        private static bool TestbedSurvivesCollision(DTO_flight f, double ownLat, double ownLng) =>
+            VirtualTestbed.IsVirtual(f.icao24)
+            && DeadReckoning.DistanceM(ownLat, ownLng, f.Latitude, f.Longitude) > VirtualTestbed.CollisionM;
 
         /// <summary>Chat / POST /command hook. Returns true when the text was a testbed command.</summary>
         private bool TryHandleTestbedCommand(string query)

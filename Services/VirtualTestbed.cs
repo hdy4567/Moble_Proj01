@@ -9,7 +9,7 @@ namespace Moble_Proj01.Services
     /// practice / RL / OpenCV runs do not need to fly 20+ km to reach real OpenSky traffic.
     ///
     /// Self-contained and removable:
-    ///   - this file (pure logic, no UI) + Form/MapView.Testbed.cs (glue) + two hook lines in MapView.cs
+    ///   - this file (pure logic, no UI) + Form/MapView.Testbed.cs (glue) + three hook lines in MapView.cs
     ///     marked "VIRTUAL TESTBED HOOK". Delete those and the app is exactly as before.
     ///   - off by default. Enabled by env MOBLE_TESTBED=headon|crossing|overtake|mix or the chat command
     ///     "testbed &lt;scenario&gt;" ("testbed off" removes every virtual aircraft at once).
@@ -21,6 +21,8 @@ namespace Moble_Proj01.Services
     public sealed class VirtualTestbed
     {
         public const string IdPrefix = "tb-";
+        /// <summary>A virtual aircraft counts as a collision only inside this distance (legacy check uses ~33 km).</summary>
+        public const double CollisionM = 50.0;
         public static readonly string[] Scenarios = { "headon", "crossing", "overtake", "mix" };
 
         /// <summary>One scripted aircraft: start offset from the anchor (bearing relative to own heading).</summary>

@@ -739,6 +739,7 @@ namespace Moble_Proj01.Form
 
             foreach (var flight in candidateFlights)
             {
+                if (TestbedSurvivesCollision(flight, mainLat, mainLng)) continue; // VIRTUAL TESTBED HOOK (Form/MapView.Testbed.cs) - delete to remove the test bed
                 if (Math.Abs(flight.Latitude - mainLat) < range && Math.Abs(flight.Longitude - mainLng) < range)
                 {
                     toRemoveKeys.Add(flight.icao24);

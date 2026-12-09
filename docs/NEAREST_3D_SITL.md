@@ -389,4 +389,4 @@ when the scenario starts. Off by default.
 * Virtual aircraft are ordinary `DTO_flight`s merged into the predicted set every tick, so the minimap, collision
   check, RL avoidance, nearest-K shared memory and the Webots 3D view all see them. Ids start with `tb-`, callsigns with `TEST`.
 * **Removing it:** delete `Services/VirtualTestbed.cs`, `Form/MapView.Testbed.cs`,
-  `tests/Moble_Proj01.Tests/VirtualTestbedTests.cs` and the two lines marked `VIRTUAL TESTBED HOOK` in `Form/MapView.cs`.
+  `tests/Moble_Proj01.Tests/VirtualTestbedTests.cs` and the three lines marked `VIRTUAL TESTBED HOOK` in `Form/MapView.cs`.
