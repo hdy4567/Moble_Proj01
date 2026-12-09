@@ -399,6 +399,13 @@ public class ArduPilotUplinkTests
         Assert.Equal(MavlinkCodec.MaskVelocityYaw, BitConverter.ToUInt16(f!.Value.Payload, 48));
         Assert.Equal(-2.5f, BitConverter.ToSingle(f.Value.Payload, 24));
 
+        // a CHANGE of the held set goes out at once (event), not after the 0.2 s period; its repeat is rate limited
+        Assert.Null(cmd.TrySendManual(ManualKeys.Up | ManualKeys.Forward, now.AddMilliseconds(60), out _));
+        Assert.Equal("rate", cmd.TrySendManual(ManualKeys.Up | ManualKeys.Forward, now.AddMilliseconds(100), out _));
+        var changed = await ap.Expect(MavlinkCodec.MsgSetPositionTargetGlobalInt);
+        Assert.NotNull(changed);
+        Assert.Equal(-2.5f, BitConverter.ToSingle(changed!.Value.Payload, 24));
+
         // release: exactly one stop command (zero velocity), then idle
         Assert.Null(cmd.TrySendManual(ManualKeys.None, now.AddMilliseconds(300), out _));
         var stop = await ap.Expect(MavlinkCodec.MsgSetPositionTargetGlobalInt);

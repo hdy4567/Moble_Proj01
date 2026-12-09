@@ -25,13 +25,16 @@ namespace Moble_Proj01.Services
         private readonly Func<object?>? _nearestProvider;
         private readonly Func<string, Task<string>>? _commandHandler;
         private readonly Func<string, object>? _sensorHandler;
+        private readonly Func<object>? _webotsInputStats;
 
         /// <param name="nearestProvider">Returns the latest immutable nearest-K payload (read-only GET /aircraft/nearest).</param>
         /// <param name="commandHandler">POST /command {"text": "..."}: the same text commands as the chat box (flight
         /// commands go to ArduPilot). Loopback only, like the rest of the bridge. Null = route disabled (404).</param>
         public TelemetryBridgeServer(AvoidanceEngine engine, string prefix = "http://127.0.0.1:18080/", Func<object?>? nearestProvider = null,
-            Func<string, Task<string>>? commandHandler = null, Func<string, object>? sensorHandler = null)
+            Func<string, Task<string>>? commandHandler = null, Func<string, object>? sensorHandler = null,
+            Func<object>? webotsInputStats = null)
         {
+            _webotsInputStats = webotsInputStats;
             _sensorHandler = sensorHandler;
             _engine = engine;
             _nearestProvider = nearestProvider;
@@ -123,6 +126,13 @@ namespace Moble_Proj01.Services
                     {
                         var snap = _engine.GetSnapshot();
                         await WriteHttpJsonAsync(stream, 200, "OK", snap).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (method == "GET" && path == "/webots-in" && _webotsInputStats != null)
+                    {
+                        // read-only: Webots -> app shared-memory input path (event/poll wake-ups, latency)
+                        await WriteHttpJsonAsync(stream, 200, "OK", _webotsInputStats()).ConfigureAwait(false);
                         return;
                     }
 
