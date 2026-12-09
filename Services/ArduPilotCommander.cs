@@ -36,6 +36,8 @@ namespace Moble_Proj01.Services
         public double CruiseSpeedMps { get; set; } = EnvDouble("MOBLE_SITL_CRUISE", 8.0);
         public double MaxGotoKm { get; set; } = EnvDouble("MOBLE_SITL_MAX_GOTO_KM", 50.0);
         public double VelocityPeriodSec { get; set; } = 0.5;
+        /// <summary>Drone-scale arrival radius (the RL engine's own "goal reached" is 2 km, built for aircraft).</summary>
+        public double GoalReachedM { get; set; } = EnvDouble("MOBLE_SITL_GOAL_REACHED_M", 15.0);
         public TimeSpan AckTimeout { get; set; } = TimeSpan.FromSeconds(3);
         public TimeSpan ArmTimeout { get; set; } = TimeSpan.FromSeconds(60);
         public TimeSpan ModeTimeout { get; set; } = TimeSpan.FromSeconds(5);
@@ -312,7 +314,8 @@ namespace Moble_Proj01.Services
         /// hard interlock is active (a drone with no goal and no threat hovers; the engine itself always "cruises"
         /// because it was built for aircraft). Rate limited to 1/VelocityPeriodSec.
         /// </summary>
-        public string? TrySendAvoidance(AvoidanceCommand cmd, DateTime nowUtc, bool hasGoal = true)
+        public string? TrySendAvoidance(AvoidanceCommand cmd, DateTime nowUtc, bool hasGoal = true,
+            double? goalLat = null, double? goalLng = null, bool trafficNear = true)
         {
             var s = _link.Latest;
             if (!CanCommand || s == null) return "link";
@@ -322,20 +325,78 @@ namespace Moble_Proj01.Services
             if (!hasGoal && !cmd.HardInterlockActive) return "no goal";
             if ((nowUtc - _lastVelocityUtc).TotalSeconds < VelocityPeriodSec) return "rate";
 
-            if (cmd.ActiveSource == "GOAL_REACHED")
+            double hdg, spd;
+            if (goalLat.HasValue && goalLng.HasValue && !cmd.HardInterlockActive)
             {
-                _lastVelocityUtc = nowUtc;
-                SendPosition(s.Lat, s.Lng, s.RelAltM); // hold at the goal
-                return null;
+                // goal-directed: heading is ABSOLUTE (bearing to the goal), the RL turn is only an offset while traffic is
+                // near. Integrating "current + delta" made the drone circle: the aircraft-trained model outputs a steady
+                // turn even with an empty sky.
+                var (distM, bearing) = DistanceBearing(s.Lat, s.Lng, goalLat.Value, goalLng.Value);
+                LastGoalDistM = distM;
+                if (distM < GoalReachedM)
+                {
+                    _lastVelocityUtc = nowUtc;
+                    SendPosition(goalLat.Value, goalLng.Value, s.RelAltM); // arrived: hold over the goal
+                    LastRlSource = "GOAL_REACHED";
+                    return null;
+                }
+                (hdg, spd) = GoalVelocity(bearing, distM, trafficNear ? cmd.DeltaHeadingDeg : 0.0, cmd.DeltaSpeedMps, CruiseSpeedMps, MaxSpeedMps);
             }
-            var (hdg, spd) = VelocityFromAvoidance(s.HeadingDeg, cmd.DeltaHeadingDeg, cmd.DeltaSpeedMps, CruiseSpeedMps, MaxSpeedMps);
+            else
+            {
+                if (cmd.ActiveSource == "GOAL_REACHED")
+                {
+                    _lastVelocityUtc = nowUtc;
+                    SendPosition(s.Lat, s.Lng, s.RelAltM); // hold
+                    return null;
+                }
+                (hdg, spd) = VelocityFromAvoidance(s.HeadingDeg, cmd.DeltaHeadingDeg, cmd.DeltaSpeedMps, CruiseSpeedMps, MaxSpeedMps);
+            }
             double rad = hdg * Math.PI / 180.0;
+            float vd = (float)HoldAltitudeVd(s.RelAltM, _takeoffAltM);
             bool ok = _link.Send(MavlinkCodec.PositionTargetGlobal(_link.NextSeq(), _link.AutopilotSysId, 1, MavlinkCodec.MaskVelocityYaw,
-                0, 0, 0, vn: (float)(spd * Math.Cos(rad)), ve: (float)(spd * Math.Sin(rad)), vd: 0f, yawRad: (float)rad));
+                0, 0, 0, vn: (float)(spd * Math.Cos(rad)), ve: (float)(spd * Math.Sin(rad)), vd: vd, yawRad: (float)rad));
             if (!ok) return "send";
             _lastVelocityUtc = nowUtc;
             VelocityCommandsSent++;
+            LastRlHeadingDeg = hdg;
+            LastRlSpeedMps = spd;
+            LastRlSource = cmd.ActiveSource;
             return null;
+        }
+
+        public double LastRlHeadingDeg { get; private set; } = double.NaN;
+        public double LastRlSpeedMps { get; private set; }
+        public double LastGoalDistM { get; private set; } = double.NaN;
+        public string LastRlSource { get; private set; } = "";
+
+        /// <summary>Goal-directed drone velocity: bearing + RL offset, cruise scaled by the RL speed delta, slowing down near the goal.</summary>
+        public static (double HeadingDeg, double SpeedMps) GoalVelocity(
+            double bearingDeg, double distM, double rlOffsetDeg, double deltaSpeedMps, double cruiseMps, double maxMps)
+        {
+            double h = ((bearingDeg + Math.Clamp(rlOffsetDeg, -AvoidanceEngine.MaxDeltaHeadingDeg, AvoidanceEngine.MaxDeltaHeadingDeg)) % 360.0 + 360.0) % 360.0;
+            double scale = 1.0 + Math.Clamp(deltaSpeedMps / AvoidanceEngine.MaxDeltaSpeedMps, -1.0, 1.0) * 0.5;
+            double spd = Math.Clamp(cruiseMps * scale, 0.0, maxMps);
+            spd = Math.Min(spd, Math.Max(1.0, distM / 4.0)); // brake over the last ~30 m
+            return (h, spd);
+        }
+
+        /// <summary>
+        /// Down velocity (NED, + = down): finish the climb to the take-off altitude if the drone is still below it,
+        /// otherwise 0 (keep whatever height the pilot left it at — never pull it down).
+        /// </summary>
+        public static double HoldAltitudeVd(double relAltM, double cruiseAltM)
+        {
+            if (cruiseAltM <= 0 || relAltM >= cruiseAltM) return 0.0;
+            return Math.Max(-2.0, (relAltM - cruiseAltM) * 0.5);
+        }
+
+        /// <summary>Flat-earth distance (m) and bearing (deg, 0 = north) — fine over the few km a drone flies.</summary>
+        public static (double DistM, double BearingDeg) DistanceBearing(double lat1, double lng1, double lat2, double lng2)
+        {
+            double dy = (lat2 - lat1) * 111_320.0;
+            double dx = (lng2 - lng1) * 111_320.0 * Math.Cos((lat1 + lat2) * 0.5 * Math.PI / 180.0);
+            return (Math.Sqrt(dx * dx + dy * dy), (Math.Atan2(dx, dy) * 180.0 / Math.PI + 360.0) % 360.0);
         }
 
         private static double EnvDouble(string name, double fallback) =>

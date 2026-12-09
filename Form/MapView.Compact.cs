@@ -37,7 +37,8 @@ namespace Moble_Proj01.Form
 
         /// <summary>`--minimap` (or `--minimap-large`): start as the compact minimap right away, even before Webots is up.</summary>
         private static readonly bool StartMinimapLarge = Environment.GetCommandLineArgs().Any(a => a.Equals("--minimap-large", StringComparison.OrdinalIgnoreCase));
-        private static readonly bool StartMinimap = StartMinimapLarge || Environment.GetCommandLineArgs().Any(a => a.Equals("--minimap", StringComparison.OrdinalIgnoreCase));
+        private static readonly bool StartMinimap = StartMinimapLarge
+            || Environment.GetCommandLineArgs().Any(a => a.Equals("--minimap", StringComparison.OrdinalIgnoreCase) || a.Equals("--all", StringComparison.OrdinalIgnoreCase));
         private static readonly Size MinimapLargeSize =
             ParseSize(Environment.GetEnvironmentVariable("MOBLE_MINIMAP_SIZE_LARGE"), new Size(640, 470));
         private const int StripH = 24;

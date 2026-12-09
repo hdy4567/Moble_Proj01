@@ -623,6 +623,7 @@ namespace Moble_Proj01.Form
             _mavlink.Start();
             _commander = new ArduPilotCommander(_mavlink);
             _commander.Log += line => AppendChatLineSafe(line); // ACK/STATUSTEXT → 채팅 로그
+            LaunchCompanions(); // --all: SITL + Webots 도 이 앱이 띄우고, 앱 종료 시 같이 종료 (MapView.Launcher.cs)
             _drTimer = new System.Windows.Forms.Timer { Interval = DeadReckoningIntervalMs };
             _drTimer.Tick += (s, ev) => DeadReckoningTick();
             _drTimer.Start();
@@ -991,8 +992,11 @@ namespace Moble_Proj01.Form
                 {
                     // SITL 연결 시: RL 출력 → ArduPilot GUIDED 속도/방위 명령 (위치는 ArduPilot 이 비행해서 결정).
                     // 이륙·GUIDED 상태에서만 보냄 (RL 이 스스로 시동/모드 변경은 하지 않음), 2 Hz 제한.
-                    bool hasGoal = _avoidanceEngine.GetSnapshot().TargetLat.HasValue; // 채팅/18080 /params 어느 쪽 목적지든
-                    string? skip = _commander.TrySendAvoidance(cmd, DateTime.UtcNow, hasGoal);
+                    var snap = _avoidanceEngine.GetSnapshot();
+                    bool hasGoal = snap.TargetLat.HasValue; // 채팅/18080 /params 어느 쪽 목적지든
+                    // 목적지 방위 + (주변 기체가 있을 때만) RL 회피 오프셋 — 빈 하늘에서 RL 의 고정 선회가 드론을 돌리지 않게
+                    bool trafficNear = snap.CpaAlerts.Count > 0;
+                    string? skip = _commander.TrySendAvoidance(cmd, DateTime.UtcNow, hasGoal, snap.TargetLat, snap.TargetLng, trafficNear);
                     if (skip != null && skip != "rate" && skip != _lastUplinkSkip && skip != "link" && skip != "no goal")
                         AppendChatLineSafe($"[SITL] RL 명령 대기: {skip} (이륙 완료 후 GUIDED 에서 적용)");
                     if (skip != "rate") _lastUplinkSkip = skip ?? "";
@@ -1390,7 +1394,9 @@ namespace Moble_Proj01.Form
                     RedirectStandardOutput = false,
                     RedirectStandardError = false
                 };
+                psi.Environment["MOBLE_PARENT_PID"] = Environment.ProcessId.ToString(); // chatbot exits when the app is gone
                 _chatbotProcess = Process.Start(psi);
+                if (_chatbotProcess != null) Job?.Assign(_chatbotProcess); // 앱이 강제 종료돼도 같이 종료 (고아 uvicorn 방지)
             }
             catch
             {

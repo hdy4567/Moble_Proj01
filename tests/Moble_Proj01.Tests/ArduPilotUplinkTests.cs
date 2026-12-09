@@ -89,6 +89,32 @@ public class ArduPilotUplinkTests
         Assert.Equal(wantSpd, s, 6);
     }
 
+    [Fact]
+    public void GoalVelocity_PointsAtTheGoal_NotCurrentHeadingPlusDelta()
+    {
+        // goal 2 km due east of Seoul city hall
+        var (d, b) = ArduPilotCommander.DistanceBearing(37.5665, 126.9780, 37.5665, 126.9780 + 2000.0 / (111_320.0 * Math.Cos(37.5665 * Math.PI / 180)));
+        Assert.Equal(2000.0, d, 0);
+        Assert.Equal(90.0, b, 1);
+        // empty sky: the RL's steady turn is not applied -> straight at the goal, cruise speed
+        var (h, s) = ArduPilotCommander.GoalVelocity(b, d, 0.0, 0.0, 8.0, 12.0);
+        Assert.Equal(90.0, h, 1);
+        Assert.Equal(8.0, s, 6);
+        // traffic near: RL offset is added (capped at ±15) to the bearing, never accumulated
+        Assert.Equal(75.0, ArduPilotCommander.GoalVelocity(b, d, -40.0, 0.0, 8.0, 12.0).HeadingDeg, 1);
+        // braking near the goal
+        Assert.Equal(2.0, ArduPilotCommander.GoalVelocity(b, 8.0, 0.0, 0.0, 8.0, 12.0).SpeedMps, 6);
+        Assert.Equal(1.0, ArduPilotCommander.GoalVelocity(b, 1.0, 0.0, 0.0, 8.0, 12.0).SpeedMps, 6);
+    }
+
+    [Theory]
+    [InlineData(10, 30, -2)]   // still climbing to the take-off height
+    [InlineData(28, 30, -1)]
+    [InlineData(45, 30, 0)]    // pilot left it higher: keep it, never pull down
+    [InlineData(10, 0, 0)]     // no take-off height known
+    public void HoldAltitude(double rel, double cruise, double want) =>
+        Assert.Equal(want, ArduPilotCommander.HoldAltitudeVd(rel, cruise), 6);
+
     // ---------------------------------------------------------------- 18080 POST /command
 
     private static int FreeTcpPort()

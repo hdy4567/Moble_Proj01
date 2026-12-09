@@ -11,6 +11,47 @@ from chatbot.ollama_client import UpstreamServiceError
 from chatbot.schemas import ChatRequest, ControllerResponse, ErrorResponse
 from chatbot.tools import ToolValidationError
 
+def _parent_alive(pid: int) -> bool:
+    """True while process `pid` exists (Windows: OpenProcess + exit code; elsewhere: signal 0)."""
+    import os
+    import sys
+    if sys.platform == "win32":
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k.GetExitCodeProcess(h, ctypes.byref(code))
+        k.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _watch_parent() -> None:
+    """MOBLE_PARENT_PID set by the app: exit when the app is gone (also after a hard kill, where the
+    Windows job did not take this process down in a measured hard-kill test, 2026-12-09)."""
+    import os
+    import threading
+    import time
+    pid = int(os.environ.get("MOBLE_PARENT_PID", "0") or 0)
+    if pid <= 0:
+        return
+
+    def loop() -> None:
+        while _parent_alive(pid):
+            time.sleep(1.0)
+        os._exit(0)
+
+    threading.Thread(target=loop, daemon=True, name="parent-watch").start()
+
+
+_watch_parent()
+
 app = FastAPI(title="Moble ATC Slow-Loop Gemma Chatbot", version="2.1.0")
 _agent = AtcChatbotAgent()
 
