@@ -85,6 +85,23 @@ namespace Moble_Proj01.Services
         private double? _targetLat;
         private double? _targetLng;
         private AvoidanceMode _mode = AvoidanceMode.Auto;
+        private AvoidanceProfile _profile = AvoidanceProfile.AircraftDefault;
+
+        /// <summary>Vehicle scale (aircraft / drone). Setting it also resets the safety radius to the profile default.</summary>
+        public AvoidanceProfile Profile
+        {
+            get { lock (_lock) return _profile; }
+            set
+            {
+                if (value == null) return;
+                lock (_lock)
+                {
+                    if (ReferenceEquals(_profile, value)) return;
+                    _profile = value;
+                    _safetyKm = value.DefaultSafetyKm;
+                }
+            }
+        }
         private RTreeNode _spatialTree = new(new RTreeRect(-90, 90, -180, 180));
         private TelemetrySnapshot _latestSnapshot;
 
@@ -162,9 +179,9 @@ namespace Moble_Proj01.Services
         {
             lock (_lock)
             {
-                if (safetyKm.HasValue && (safetyKm.Value < MinSafetyKm || safetyKm.Value > MaxSafetyKm))
+                if (safetyKm.HasValue && (safetyKm.Value < _profile.MinSafetyKm || safetyKm.Value > MaxSafetyKm))
                 {
-                    message = $"safety_km must be between {MinSafetyKm} and {MaxSafetyKm}.";
+                    message = $"safety_km must be between {_profile.MinSafetyKm} and {MaxSafetyKm}.";
                     return false;
                 }
                 if (clearTarget)
@@ -201,9 +218,11 @@ namespace Moble_Proj01.Services
             double? targetLat, targetLng;
             AvoidanceMode mode;
             RTreeNode tree;
+            AvoidanceProfile profile;
 
             lock (_lock)
             {
+                profile = _profile;
                 ownLat = _ownLat;
                 ownLng = _ownLng;
                 ownHdg = _ownHeadingDeg;
@@ -271,7 +290,7 @@ namespace Moble_Proj01.Services
                         double bearing = (Math.Atan2(item.DxKm, item.DyKm) * 180.0 / Math.PI + 360.0) % 360.0;
                         double relBearing = ((bearing - ownHdg + 540.0) % 360.0) - 180.0;
                         bestRuleDh = Math.Abs(relBearing) < 15.0 ? MaxDeltaHeadingDeg : (relBearing >= 0.0 ? -MaxDeltaHeadingDeg : MaxDeltaHeadingDeg);
-                        bestRuleDs = -MaxDeltaSpeedMps * 0.5;
+                        bestRuleDs = -profile.MaxDeltaSpeedMps * 0.5;
                     }
                 }
             }
@@ -291,7 +310,7 @@ namespace Moble_Proj01.Services
             {
                 cmd = new AvoidanceCommand(
                     Math.Clamp(bestRuleDh, -MaxDeltaHeadingDeg, MaxDeltaHeadingDeg),
-                    Math.Clamp(bestRuleDs, -MaxDeltaSpeedMps, MaxDeltaSpeedMps),
+                    Math.Clamp(bestRuleDs, -profile.MaxDeltaSpeedMps, profile.MaxDeltaSpeedMps),
                     HardInterlockActive: true,
                     UsedOnnxFallback: false,
                     InferenceMs: 0.0,
@@ -302,13 +321,13 @@ namespace Moble_Proj01.Services
                 string src = mode == AvoidanceMode.Manual ? "MANUAL" : "RULE_NOMINAL";
                 cmd = new AvoidanceCommand(0.0, 0.0, false, _session == null, 0.0, src);
             }
-            else if (goalBearingDeg.HasValue && goalDistKm < 2.0)
+            else if (goalBearingDeg.HasValue && goalDistKm < profile.GoalReachedKm)
             {
                 cmd = new AvoidanceCommand(0.0, 0.0, false, false, 0.0, "GOAL_REACHED");
             }
             else
             {
-                cmd = RunOnnxWithFallback(nearby, ownHdg, ownSpd, ovxKmS * 1000.0, ovyKmS * 1000.0, goalBearingDeg);
+                cmd = RunOnnxWithFallback(nearby, ownHdg, ownSpd, ovxKmS * 1000.0, ovyKmS * 1000.0, goalBearingDeg, profile);
             }
 
             lock (_lock)
@@ -330,7 +349,8 @@ namespace Moble_Proj01.Services
             double ownSpd,
             double ovxMps,
             double ovyMps,
-            double? goalBearingDeg)
+            double? goalBearingDeg,
+            AvoidanceProfile profile)
         {
             // 목표 방위각만큼 좌표계를 회전시켜 기존 "북쪽(0°) 목표" 학습 모델이 임의의 목표 방향으로 피하면서 비행하도록 변환
             double frameAngleDeg = goalBearingDeg ?? 0.0;
@@ -364,7 +384,7 @@ namespace Moble_Proj01.Services
             int ownBase = KNearest * FeaturesPerAircraft;
             double relOwnHdgDeg = ownHdg - frameAngleDeg;
             double rad = relOwnHdgDeg * Math.PI / 180.0;
-            obs[ownBase + 0] = (float)Math.Clamp(ownSpd / MaxOwnSpeedMps, 0.0, 1.0);
+            obs[ownBase + 0] = (float)profile.ObsOwnSpeed(ownSpd); // drone 0..15 m/s -> model's 60..350 m/s range
             obs[ownBase + 1] = (float)Math.Sin(rad);
             obs[ownBase + 2] = (float)Math.Cos(rad);
 
@@ -384,7 +404,7 @@ namespace Moble_Proj01.Services
                     double guidancePull = Math.Clamp(headingErr * 0.35, -10.0, 10.0);
                     dh = Math.Clamp(dh + guidancePull, -MaxDeltaHeadingDeg, MaxDeltaHeadingDeg);
                 }
-                double ds = Math.Clamp(output[1] * MaxDeltaSpeedMps, -MaxDeltaSpeedMps, MaxDeltaSpeedMps);
+                double ds = Math.Clamp(output[1] * profile.MaxDeltaSpeedMps, -profile.MaxDeltaSpeedMps, profile.MaxDeltaSpeedMps);
                 return new AvoidanceCommand(dh, ds, false, false, sw.Elapsed.TotalMilliseconds, goalBearingDeg.HasValue ? "ONNX_RL+GOAL" : "ONNX_RL");
             }
             catch

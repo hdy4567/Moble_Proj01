@@ -1,0 +1,22 @@
+{
+  "aircraft": {
+    "Name": "aircraft",
+    "GoalReachedKm": 2.0,
+    "MinOwnSpeedMps": 60.0,
+    "MaxOwnSpeedMps": 350.0,
+    "MaxDeltaSpeedMps": 10.0,
+    "DefaultSafetyKm": 5.0,
+    "CruiseSpeedMps": 220.0,
+    "MinSafetyKm": 1.0
+  },
+  "drone": {
+    "Name": "drone",
+    "GoalReachedKm": 0.015,
+    "MinOwnSpeedMps": 0.0,
+    "MaxOwnSpeedMps": 15.0,
+    "MaxDeltaSpeedMps": 3.0,
+    "DefaultSafetyKm": 0.3,
+    "CruiseSpeedMps": 8.0,
+    "MinSafetyKm": 0.05
+  }
+}

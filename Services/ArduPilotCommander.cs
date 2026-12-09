@@ -38,6 +38,16 @@ namespace Moble_Proj01.Services
         public double VelocityPeriodSec { get; set; } = 0.5;
         /// <summary>Drone-scale arrival radius (the RL engine's own "goal reached" is 2 km, built for aircraft).</summary>
         public double GoalReachedM { get; set; } = EnvDouble("MOBLE_SITL_GOAL_REACHED_M", 15.0);
+        /// <summary>RL speed delta that maps to x0.5 / x1.5 cruise (profile MaxDeltaSpeedMps; drone 3 m/s).</summary>
+        public double MaxDeltaSpeedMps { get; set; } = AvoidanceEngine.MaxDeltaSpeedMps;
+
+        /// <summary>Take drone numbers from the profile unless the MOBLE_SITL_* env vars set them.</summary>
+        public void ApplyProfile(AvoidanceProfile p)
+        {
+            if (Environment.GetEnvironmentVariable("MOBLE_SITL_GOAL_REACHED_M") == null) GoalReachedM = p.GoalReachedKm * 1000.0;
+            if (Environment.GetEnvironmentVariable("MOBLE_SITL_CRUISE") == null) CruiseSpeedMps = p.CruiseSpeedMps;
+            MaxDeltaSpeedMps = p.MaxDeltaSpeedMps;
+        }
         public TimeSpan AckTimeout { get; set; } = TimeSpan.FromSeconds(3);
         public TimeSpan ArmTimeout { get; set; } = TimeSpan.FromSeconds(60);
         public TimeSpan ModeTimeout { get; set; } = TimeSpan.FromSeconds(5);
@@ -340,7 +350,7 @@ namespace Moble_Proj01.Services
                     LastRlSource = "GOAL_REACHED";
                     return null;
                 }
-                (hdg, spd) = GoalVelocity(bearing, distM, trafficNear ? cmd.DeltaHeadingDeg : 0.0, cmd.DeltaSpeedMps, CruiseSpeedMps, MaxSpeedMps);
+                (hdg, spd) = GoalVelocity(bearing, distM, trafficNear ? cmd.DeltaHeadingDeg : 0.0, cmd.DeltaSpeedMps, CruiseSpeedMps, MaxSpeedMps, MaxDeltaSpeedMps);
             }
             else
             {
@@ -372,10 +382,11 @@ namespace Moble_Proj01.Services
 
         /// <summary>Goal-directed drone velocity: bearing + RL offset, cruise scaled by the RL speed delta, slowing down near the goal.</summary>
         public static (double HeadingDeg, double SpeedMps) GoalVelocity(
-            double bearingDeg, double distM, double rlOffsetDeg, double deltaSpeedMps, double cruiseMps, double maxMps)
+            double bearingDeg, double distM, double rlOffsetDeg, double deltaSpeedMps, double cruiseMps, double maxMps,
+            double maxDeltaSpeedMps = AvoidanceEngine.MaxDeltaSpeedMps)
         {
             double h = ((bearingDeg + Math.Clamp(rlOffsetDeg, -AvoidanceEngine.MaxDeltaHeadingDeg, AvoidanceEngine.MaxDeltaHeadingDeg)) % 360.0 + 360.0) % 360.0;
-            double scale = 1.0 + Math.Clamp(deltaSpeedMps / AvoidanceEngine.MaxDeltaSpeedMps, -1.0, 1.0) * 0.5;
+            double scale = 1.0 + Math.Clamp(deltaSpeedMps / Math.Max(1e-6, maxDeltaSpeedMps), -1.0, 1.0) * 0.5;
             double spd = Math.Clamp(cruiseMps * scale, 0.0, maxMps);
             spd = Math.Min(spd, Math.Max(1.0, distM / 4.0)); // brake over the last ~30 m
             return (h, spd);

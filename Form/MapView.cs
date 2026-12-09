@@ -461,12 +461,22 @@ namespace Moble_Proj01.Form
             _nearestPayload = NearestPayload.Build(own, _lastNearest, _nearestSelector.K, now, dict.Count);
         }
 
+        private readonly (AvoidanceProfile Aircraft, AvoidanceProfile Drone) _profiles = AvoidanceProfile.Load(); // assets/config/avoidance_profiles.json
+
         /// <summary>SITL 연결 시 자기 기체 = SITL 위치/방위. 끊기면 방향키 모드로 자동 복귀.</summary>
         private void ApplySitlOwnship()
         {
             bool connected = _mavlink.IsConnected;
             var s = connected ? _mavlink.Latest : null;
             _sitlActive = s != null;
+            // ownship = SITL drone -> drone profile (goal 15 m, 0..15 m/s, safety 0.3 km); otherwise aircraft profile
+            var profile = _sitlActive ? _profiles.Drone : _profiles.Aircraft;
+            if (!ReferenceEquals(_avoidanceEngine.Profile, profile))
+            {
+                _avoidanceEngine.Profile = profile;
+                if (_sitlActive) _commander?.ApplyProfile(profile);
+                AppendChatLineSafe($"[RL] 프로필: {profile.Name} (도착 {profile.GoalReachedKm * 1000:F0} m, 속도 {profile.MinOwnSpeedMps:F0}~{profile.MaxOwnSpeedMps:F0} m/s, 안전반경 {profile.DefaultSafetyKm:F2} km)");
+            }
             if (s == null) return;
             gMapControl1.Position = new PointLatLng(s.Lat, s.Lng);
             mainTrack = (float)s.HeadingDeg;

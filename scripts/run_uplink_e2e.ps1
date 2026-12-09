@@ -113,6 +113,22 @@ try {
     }
     Write-Event "rl_result" $summary.rl
 
+    # 6b. AUTO arrival with the drone profile: a goal ~150 m away must be reached and held (aircraft radius was 2 km)
+    $o = Get-Own
+    $aLat = [math]::Round($o.lat + 0.00135, 6); $aLng = [math]::Round($o.lng, 6)
+    $summary.arrive_target_reply = Send-Cmd "이동 $aLat $aLng"
+    $a0 = Get-DistM $o.lat $o.lng $aLat $aLng
+    $tArr = Get-Date
+    $arr = Wait-Own { param($o) (Get-DistM $o.lat $o.lng $aLat $aLng) -lt 15 } 90 "AUTO arrival within 15 m"
+    $arriveSec = [math]::Round(((Get-Date) - $tArr).TotalSeconds, 1)
+    Start-Sleep 10
+    $h = Get-Own
+    $summary.arrive = [ordered]@{
+        start_dist_m = [math]::Round($a0, 0); reached = [bool]$arr; time_s = $arriveSec
+        dist_10s_after_m = [math]::Round((Get-DistM $h.lat $h.lng $aLat $aLng), 1); speed_10s_after_mps = [math]::Round($h.speed_mps, 2)
+    }
+    Write-Event "arrive_result" $summary.arrive
+
     # 7. MANUAL + hold (GUIDED position = here); RL stops sending, the vehicle stops
     $summary.manual_reply = Send-Cmd "수동"
     $summary.hold_reply = Send-Cmd "정지"
