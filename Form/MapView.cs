@@ -537,7 +537,7 @@ namespace Moble_Proj01.Form
                 return base.ProcessCmdKey(ref msg, keyData);
             }
 
-            // 수동 조종(누르고 있는 동안): Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전 (SITL 연결 시)
+            // 수동 조종(누르고 있는 동안): Space 상승 · X/Ctrl+Enter 하강 · ↑ 전진 · ←→ 회전 (SITL 연결 시). ↓ = 3D 화면 아래 보기
             // 단발 키: A(AUTO↔MANUAL) · H(정지) · R(귀환) · M/F2(미니맵 크기) · C(채팅) — MapView.Compact.cs
             if (TryHandleHotkey(ref msg, keyData)) return true;
 

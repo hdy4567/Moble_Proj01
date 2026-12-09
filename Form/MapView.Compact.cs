@@ -13,8 +13,10 @@ namespace Moble_Proj01.Form
     /// Compact minimap with every function + manual flight keys.
     ///
     /// MANUAL mode = the pilot flies (keys HELD = stick, release = stop and hold):
-    ///   Space  climb (on the ground: arm + lift off, then keeps climbing while held)     X  descend (near the ground: land)
-    ///   ↑ / ↓  forward / back along the heading                                         ← / →  yaw
+    ///   Space  climb (on the ground: arm + lift off, then keeps climbing while held)
+    ///   X or Ctrl+Enter  descend (near the ground: land)
+    ///   ↑  forward along the heading                                                    ← / →  yaw
+    ///   ↓  look down (owner order 2026-12-09): a 3D-view key, handled in Webots (sim3d/view_tilt.py); no back key.
     /// AUTO mode = only the RL autopilot flies (and takes off by itself once a goal is set). Pressing a flight key in
     /// AUTO hands control back to the pilot (MANUAL), like stick override on a real drone.
     /// One-shot keys: A auto↔manual, H hold, R RTL, M/F2 minimap size, C chat.
@@ -59,19 +61,24 @@ namespace Moble_Proj01.Form
             _ => null,
         };
 
-        /// <summary>Held flight keys -> stick flags.</summary>
-        public static ManualKeys ManualKeyOf(Keys key) => key switch
+        /// <summary>Held flight keys -> stick flags (keyData may carry modifiers: Ctrl+Enter = descend).</summary>
+        public static ManualKeys ManualKeyOf(Keys keyData)
         {
-            Keys.Space => ManualKeys.Up,
-            Keys.X => ManualKeys.Down,
-            Keys.Up => ManualKeys.Forward,
-            Keys.Down => ManualKeys.Back,
-            Keys.Left => ManualKeys.YawLeft,
-            Keys.Right => ManualKeys.YawRight,
-            _ => ManualKeys.None,
-        };
+            Keys key = keyData & Keys.KeyCode;
+            if (key == Keys.Enter) return (keyData & (Keys.Control | Keys.Alt)) == Keys.Control ?ManualKeys.Down : ManualKeys.None;
+            if ((keyData & (Keys.Control | Keys.Alt)) != 0) return ManualKeys.None;
+            return key switch
+            {
+                Keys.Space => ManualKeys.Up,
+                Keys.X => ManualKeys.Down,
+                Keys.Up => ManualKeys.Forward,
+                Keys.Left => ManualKeys.YawLeft,
+                Keys.Right => ManualKeys.YawRight,
+                _ => ManualKeys.None,   // Down = look down (3D view only), no back key
+            };
+        }
 
-        private static readonly Keys[] PolledKeys = { Keys.Space, Keys.X, Keys.Up, Keys.Down, Keys.Left, Keys.Right };
+        private static readonly Keys[] PolledKeys = { Keys.Space, Keys.X, Keys.Up, Keys.Left, Keys.Right };
 
         private void InitializeCompactControls()
         {
@@ -134,8 +141,11 @@ namespace Moble_Proj01.Form
             if (ActiveControl is TextBoxBase) return ManualKeys.None;
             var k = ManualKeys.None;
             foreach (var key in PolledKeys)
-                if ((GetAsyncKeyState((int)key) & 0x8000) != 0) k |= ManualKeyOf(key);
+                if (IsDown(key)) k |= ManualKeyOf(key);
+            if (IsDown(Keys.ControlKey) && IsDown(Keys.Enter)) k |= ManualKeyOf(Keys.Control | Keys.Enter);
             return k;
+
+            static bool IsDown(Keys key) => (GetAsyncKeyState((int)key) & 0x8000) != 0;
         }
 
         private void ManualTick()
@@ -258,7 +268,7 @@ namespace Moble_Proj01.Form
                     {
                         FlightMode.Auto => "AUTO (1) 강화학습 자동 비행",
                         FlightMode.Defense => "DEFENSE (2) 방호 모드 (포물선 요격)",
-                        _ => "MANUAL (0) 수동 조종 (Space 상승 · X 하강 · ↑↓ 전후 · ←→ 회전)"
+                        _ => "MANUAL (0) 수동 조종 (Space 상승 · X/Ctrl+Enter 하강 · ↑ 전진 · ←→ 회전 · ↓ 아래 보기(3D))"
                     };
                     break;
                 case "expand":
@@ -283,6 +293,7 @@ namespace Moble_Proj01.Form
         private bool TryHandleHotkey(ref Message msg, Keys keyData)
         {
             if (ActiveControl is TextBoxBase || (txtChatInput != null && txtChatInput.Focused)) return false; // typing
+            if (ManualKeyOf(keyData) == ManualKeys.Down && (keyData & Keys.Control) != 0) return true; // Ctrl+Enter = descend (held, ManualTick)
             if ((keyData & (Keys.Control | Keys.Alt)) != 0) return false;
             Keys key = keyData & Keys.KeyCode;
             // flight keys are read as HELD keys by ManualTick; swallow them so buttons do not react to Space.
@@ -312,7 +323,7 @@ namespace Moble_Proj01.Form
             if (lblMiniHud != null && lblMiniHud.Visible)
             {
                 string alt = s != null ? $"{s.RelAltM:F0}m {s.GroundSpeedMps:F1}m/s" : "SITL -";
-                string src = !_isAutoMode ? "MANUAL Space↑ X↓ ↑↓ ←→" : _lastCommand?.ActiveSource ?? "AUTO";
+                string src = !_isAutoMode ? "MANUAL Space↑ X/^Ent↓ ↑ ←→" : _lastCommand?.ActiveSource ?? "AUTO";
                 string tgt = _targetLat.HasValue ? "TGT set" : "TGT -";
                 lblMiniHud.Text = $"{alt} HDG {mainTrack:000} | {tgt} | K {_lastNearest.Count}\r\n{src}";
             }

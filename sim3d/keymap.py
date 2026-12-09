@@ -4,13 +4,16 @@ Same keys as the WinForms app (Form/MapView.Compact.cs); the 3D view is the main
 have to click the minimap first.
 
 Manual stick (MANUAL mode, keys HELD = move, release = stop and hold):
-  Space up (on the ground: arm + lift off)   X down (near the ground: land)   Up/Down forward/back   Left/Right yaw
+  Space up (on the ground: arm + lift off)   X or Ctrl+Enter down (near the ground: land)   Up forward   Left/Right yaw
+  (owner order 2026-12-09: Down no longer flies backward; there is no back key.)
+Local view key (HELD, never sent to the app): Down = look down. The 3D chase camera and the thermal camera tilt down
+  together while it is held and come back to level on release (KeyEdges.look_down, nearest_supervisor.py).
   Default: shared memory Moble_Proj01_WebotsIn + event (sim3d/webots_input_shm.py). Fallback: POST /command
   {"text": "keys:up,fwd"} (HeldKeysHttpSender). Either way the held set is sent when it changes and re-sent every
   KEEPALIVE_S while not empty; the app drops it after 0.8 s, so a lost "release" can never leave the drone flying.
 One-shot keys (key-down edge only) -> {"text": "key:<name>"}:
   A auto<->manual   H hold   R RTL   M minimap small<->large   C chat
-Ctrl/Alt combinations are Webots shortcuts (Ctrl+R = reset) and are ignored.
+Ctrl/Alt combinations are Webots shortcuts (Ctrl+R = reset) and are ignored, except Ctrl+Enter (descend).
 """
 from __future__ import annotations
 
@@ -22,6 +25,11 @@ from typing import Callable, Iterable, List, Optional, Set, Tuple
 
 # Webots Keyboard codes: arrows are LEFT 314, UP 315, RIGHT 316, DOWN 317
 KEY_LEFT, KEY_UP, KEY_RIGHT, KEY_DOWN = 314, 315, 316, 317
+SHIFT, CONTROL, ALT = 0x10000, 0x20000, 0x40000
+# Enter: Webots passes Qt key codes masked to 16 bits (Key_Return 0x01000004 -> 4, keypad Key_Enter -> 5); accept the
+# ASCII CR/LF too in case a Webots build maps it that way.
+ENTER_CODES = frozenset({4, 5, 10, 13})
+KEY_CTRL_ENTER = CONTROL | 13  # canonical code _clean() emits for Ctrl+Enter (any Enter variant)
 
 KEYMAP = {  # one-shot
     ord("A"): "auto",
@@ -35,37 +43,48 @@ KEYMAP = {  # one-shot
 MANUAL_KEYS = {  # held
     ord(" "): "up",
     ord("X"): "down",
+    KEY_CTRL_ENTER: "down",
     KEY_UP: "fwd",
-    KEY_DOWN: "back",
     KEY_LEFT: "left",
     KEY_RIGHT: "right",
 }
-MANUAL_ORDER = ["up", "down", "fwd", "back", "left", "right"]
+MANUAL_ORDER = ["up", "down", "fwd", "back", "left", "right"]  # "back" kept for the wire format, no key sends it
+KEY_LOOK_DOWN = KEY_DOWN  # held, local to the 3D view
 
 COMMAND_URL = "http://127.0.0.1:18080/command"
 KEEPALIVE_S = 0.3
 
 
 def _clean(pressed: Iterable[int]) -> Set[int]:
-    # Webots adds modifier bits (SHIFT 0x10000, CONTROL 0x20000, ALT 0x40000): drop Ctrl/Alt combos, keep Shift
+    # Webots adds modifier bits (SHIFT 0x10000, CONTROL 0x20000, ALT 0x40000): drop Ctrl/Alt combos, keep Shift.
+    # The one Ctrl combo we use is Ctrl+Enter (descend) -> KEY_CTRL_ENTER.
     now = set()
     for k in pressed:
-        if k < 0 or (k & ~0xFFFF & ~0x10000):
+        if k < 0:
+            continue
+        mods = k & ~0xFFFF & ~SHIFT
+        if mods == CONTROL and (k & 0xFFFF) in ENTER_CODES:
+            now.add(KEY_CTRL_ENTER)
+            continue
+        if mods:
             continue
         now.add(k & 0xFFFF)
     return now
 
 
 class KeyEdges:
-    """Set of keys held this step -> one-shot hotkey names just pressed, and the manual stick set held now."""
+    """Set of keys held this step -> one-shot hotkey names just pressed, and the manual stick set held now.
+    look_down: the local "look down" key (Down) is held this step (camera tilt, not sent to the app)."""
 
     def __init__(self) -> None:
         self._held: Set[int] = set()
+        self.look_down = False
 
     def update(self, pressed: Iterable[int]) -> Tuple[List[str], str]:
         now = _clean(pressed)
         fired = [KEYMAP[k] for k in sorted(now - self._held) if k in KEYMAP]
         self._held = now
+        self.look_down = KEY_LOOK_DOWN in now
         held = {MANUAL_KEYS[k] for k in now if k in MANUAL_KEYS}
         return fired, ",".join(n for n in MANUAL_ORDER if n in held)
 

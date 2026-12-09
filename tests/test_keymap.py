@@ -24,14 +24,37 @@ def test_space_is_held_stick_not_one_shot():
     assert e.update([SPACE]) == ([], "up")
     assert e.update([SPACE]) == ([], "up")         # still held -> still climbing
     assert e.update([SPACE, keymap.KEY_UP, keymap.KEY_LEFT]) == ([], "up,fwd,left")
-    assert e.update([X, keymap.KEY_DOWN, keymap.KEY_RIGHT]) == ([], "down,back,right")
+    assert e.update([X, keymap.KEY_RIGHT]) == ([], "down,right")
     assert e.update([]) == ([], "")                # release = stop
+
+
+def test_down_arrow_is_local_look_down_not_back():
+    # owner order 2026-12-09: Down tilts the cameras down; it is never sent to the app (no back key)
+    e = keymap.KeyEdges()
+    assert e.update([keymap.KEY_DOWN]) == ([], "")
+    assert e.look_down is True
+    assert e.update([keymap.KEY_DOWN, keymap.KEY_UP]) == ([], "fwd")
+    assert e.look_down is True
+    assert e.update([]) == ([], "")
+    assert e.look_down is False
+
+
+def test_ctrl_enter_is_held_descend():
+    e = keymap.KeyEdges()
+    for enter in (4, 5, 13):                        # Return / keypad Enter / CR
+        assert e.update([CONTROL | enter]) == ([], "down")
+        assert e.update([CONTROL | SHIFT | enter]) == ([], "down")
+    assert e.update([4]) == ([], "")                # plain Enter: nothing
+    assert e.update([CONTROL | ALT | 4]) == ([], "")
+    assert e.update([CONTROL | 4, SPACE]) == ([], "up,down")
 
 
 def test_ctrl_alt_combos_are_webots_shortcuts_shift_is_ok():
     e = keymap.KeyEdges()
     assert e.update([CONTROL | ord("R")]) == ([], "")   # Ctrl+R = Webots reset, must not send RTL
     assert e.update([ALT | SPACE]) == ([], "")
+    assert e.update([CONTROL | keymap.KEY_DOWN]) == ([], "")
+    assert e.look_down is False
     assert e.update([SHIFT | ord("A")]) == (["auto"], "")
     assert e.update([-1]) == ([], "")
 
