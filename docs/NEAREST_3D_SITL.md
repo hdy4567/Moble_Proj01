@@ -35,6 +35,24 @@ Roles: the app is the brain, ArduPilot flies the drone, and Webots only draws.
 * An aircraft with no fix for 30 s is shown as STALE. After 90 s it is removed.
 * Markers and the RTree both use the predicted positions.
 
+### OpenSky quota guard (`Services/OpenSkyGate.cs`)
+
+The app polls OpenSky for the whole Korea box every 10 s. Without an account, OpenSky counts the quota per IP, so
+every app instance, script and manual request from this PC shares one daily budget. On 2026-12-09 the budget ran
+out, and OpenSky answered 429 with `X-Rate-Limit-Retry-After-Seconds: 26413`. Since then:
+
+* **429 back-off:** the retry wait from the server is written to
+  `%LOCALAPPDATA%\Moble_Proj01\opensky_block.json`. Every instance and every restart reads it, and no request
+  is sent until it has passed.
+* **Account lock (default on):** requests are only sent with an OpenSky account, using OAuth2 client
+  credentials from `OPENSKY_CLIENT_ID` / `OPENSKY_CLIENT_SECRET` in the environment. Without them nothing is
+  sent and the chat log says why. `MOBLE_OPENSKY_ALLOW_ANONYMOUS=1` turns anonymous polling back on.
+  Credentials are only read from the environment, never stored or logged.
+* **One poller per PC:** the polling instance holds an exclusive lock file. A second app instance does not
+  poll.
+* **Offline testing:** `MOBLE_OPENSKY_REPLAY=<states.json>` replays a saved or synthetic response and never
+  calls OpenSky.
+
 ## 2. Synthetic temperature (`Services/SyntheticTemperature.cs`, `sim3d/synth_temp.py`)
 
 The temperature is **fake** and is labelled `SYNTH` in every place it appears: the tooltip, the JSON

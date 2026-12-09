@@ -21,6 +21,19 @@ namespace Moble_Proj01.Data
         //public static event Action<List<DTO_flight>> OnFlightDataUpdated;
         public static event Action<Dictionary<string, DTO_flight>> OnFlightDataUpdated;
 
+        /// <summary>OpenSky gate status lines (429 wait, account lock, second instance), raised only when it changes.</summary>
+        public static event Action<string>? OnGateStatus;
+        private static readonly Moble_Proj01.Services.OpenSkyGate Gate = new Moble_Proj01.Services.OpenSkyGate();
+        private static string _lastGateStatus = "";
+
+        private static void ReportGate(string status)
+        {
+            if (status == _lastGateStatus) return;
+            _lastGateStatus = status;
+            Console.WriteLine($"[OpenSky] {status}");
+            OnGateStatus?.Invoke(status);
+        }
+
 
 
 
@@ -73,9 +86,30 @@ namespace Moble_Proj01.Data
                     }
                     else
                     {
+                        // 429 대기 · 계정 잠금 · 인스턴스 1개만 조회 (Services/OpenSkyGate.cs). 막혀 있으면 호출 자체를 하지 않음
+                        string? blocked = Gate.CheckNow(DateTime.UtcNow);
+                        if (blocked != null)
+                        {
+                            ReportGate("조회 안 함: " + blocked);
+                            await Task.Delay(10000);
+                            continue;
+                        }
+
                         // 공식 REST API 스펙에 따른 Bounding Box 쿼리 파라미터 적용
                         string url = "https://opensky-network.org/api/states/all?lamin=33.0&lomin=124.5&lamax=38.5&lomax=131.5";
-                        HttpResponseMessage response = await httpClient.GetAsync(url);
+                        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                        string? token = await Gate.GetTokenAsync(httpClient);
+                        if (token != null) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                        HttpResponseMessage response = await httpClient.SendAsync(request);
+                        if ((int)response.StatusCode == 429)
+                        {
+                            var wait = Moble_Proj01.Services.OpenSkyGate.RetryAfter(response.Headers);
+                            Gate.Block(DateTime.UtcNow + wait);
+                            ReportGate($"429 요청 한도 초과: {wait.TotalMinutes:F0}분 동안 조회를 멈춥니다 (이 PC의 모든 앱 인스턴스 공통)");
+                            await Task.Delay(10000);
+                            continue;
+                        }
+                        ReportGate(token != null ? "계정으로 조회 중" : "익명 조회 중 (MOBLE_OPENSKY_ALLOW_ANONYMOUS=1)");
 
                         if (flag)
                         {

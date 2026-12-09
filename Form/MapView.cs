@@ -151,6 +151,7 @@ namespace Moble_Proj01.Form
             InitializeComponent();
             // data 이벤트 구독, 실시간 데이터 수신용
             Map_Data.OnFlightDataUpdated += Map_Data_OnFlightDataUpdated;
+            Map_Data.OnGateStatus += s => AppendChatLineSafe($"[OpenSky] {s}"); // 429 대기 / 계정 잠금 / 2번째 인스턴스
 
             // OSM 타일 서버 차단 방지용 UserAgent 설정 (반드시 타일 다운로드 요청 전에 설정되어야 함)
             GMapProvider.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GMap.NET/1.0";
