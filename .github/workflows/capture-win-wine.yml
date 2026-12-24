@@ -1,0 +1,129 @@
+# TEST ONLY: runs the app on real Windows and on Wine (Debian 13), presses the same keys, saves 4 screenshots each.
+# Flow: launch (virtual aircraft) -> move east -> AUTO (ONNX policy) -> chat panel. No OpenSky, no Webots, no secrets.
+name: capture-win-wine
+on:
+  push:
+    branches: [test/capture-win-wine]
+permissions:
+  contents: read
+concurrency:
+  group: capture-win-wine
+  cancel-in-progress: true
+env:
+  MOBLE_TESTBED: mix
+  MOBLE_NO_DEBUG_POPUP: "1"
+  APP: bin/run/win/x64
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: build the Windows exe on Linux
+        run: |
+          time dotnet publish Moble_Proj01.csproj -c Release -r win-x64 --self-contained -p:EnableWindowsTargeting=true -o $APP
+          du -sh $APP
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          retention-days: 3
+          path: |
+            bin/run/win/x64
+            Properties/MapCache
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+      - name: run and capture
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public static class W {
+            [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
+            [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int c, uint f);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+          }
+          "@
+          mkdir out | Out-Null
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process "$env:APP\Moble_Proj01.exe" -PassThru
+          while ($sw.Elapsed.TotalSeconds -lt 60 -and -not $p.HasExited) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 50 }
+          "window after $($sw.ElapsedMilliseconds) ms" | Tee-Object out\log.txt
+          $h = $p.MainWindowHandle
+          [void][W]::SetWindowPos($h, [IntPtr](-1), 20, 20, 0, 0, 1)
+          function Shot($n) {
+            $r = New-Object W+R; [void][W]::GetWindowRect($h, [ref]$r)
+            $b = New-Object Drawing.Bitmap ($r.Rt-$r.L), ($r.B-$r.T); $g = [Drawing.Graphics]::FromImage($b)
+            $g.CopyFromScreen($r.L, $r.T, 0, 0, $b.Size); $b.Save("$pwd\out\$n.png")
+            try { $t = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:18080/telemetry).Content } catch { $t = "telemetry failed: $_" }
+            "== $n`n$t" | Tee-Object out\log.txt -Append
+          }
+          function Key($vk) { [void][W]::PostMessage($h, 0x100, [IntPtr]$vk, [IntPtr]1); [void][W]::PostMessage($h, 0x101, [IntPtr]$vk, [IntPtr]0xC0000001L); Start-Sleep -Milliseconds 150 }
+          Start-Sleep 8; Shot "1-launch"
+          1..5 | % { Key 0x27 }; Start-Sleep 2; Shot "2-move-east"
+          Key 0x41; Start-Sleep 3; Shot "3-auto"
+          Key 0x43; Start-Sleep 2; Shot "4-chat"
+          $p.Refresh(); "exited: $($p.HasExited)  memory: $([int]($p.WorkingSet64/1MB)) MB" | Tee-Object out\log.txt -Append
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'} -MaxEvents 3 -ErrorAction SilentlyContinue | % Message | Tee-Object out\log.txt -Append
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-windows
+          retention-days: 7
+          path: out
+
+  wine:
+    needs: build
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 10
+    steps:
+      - name: install Wine
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends wine wine64 xvfb xauth openbox xdotool imagemagick x11-utils curl fonts-nanum fonts-dejavu-core ca-certificates procps > /dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: app
+      - name: run and capture
+        shell: bash
+        run: |
+          mkdir -p out; export DISPLAY=:9 WINEDEBUG=-all,err+all WINEDLLOVERRIDES="mscoree,mshtml=" LANG=C.UTF-8 HOME=/root
+          Xvfb :9 -screen 0 1100x700x24 & sleep 1; openbox & 
+          wine --version | tee out/log.txt
+          wineboot -i > out/wineboot.log 2>&1
+          for n in "맑은 고딕" "Malgun Gothic" "Segoe UI" "굴림" "Gulim"; do wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' /v "$n" /d NanumGothic /f >/dev/null 2>&1; done
+          wineserver -w
+          t0=$(date +%s%3N)
+          wine $APP/Moble_Proj01.exe > out/app.log 2>&1 &
+          for i in $(seq 600); do W=$(xdotool search --onlyvisible --name '^MapView$' 2>/dev/null | tail -1); [ -n "$W" ] && break; sleep 0.1; done
+          echo "window '$W' after $(( $(date +%s%3N) - t0 )) ms" | tee -a out/log.txt
+          shot() { import -window root "out/$1.png"; { echo "== $1"; curl -s -m 5 http://127.0.0.1:18080/telemetry || echo "telemetry failed"; echo; } | tee -a out/log.txt; }
+          key() { xdotool key --clearmodifiers "$1"; sleep 0.15; }
+          sleep 8; [ -n "$W" ] && xdotool windowactivate --sync "$W"; shot 1-launch
+          for i in 1 2 3 4 5; do key Right; done; sleep 2; shot 2-move-east
+          key a; sleep 3; shot 3-auto
+          key c; sleep 2; shot 4-chat
+          ps -eo rss,comm,args | grep -i moble | grep -v grep | tee -a out/log.txt
+          tail -40 out/app.log
+          wineserver -k || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-wine
+          retention-days: 7
+          path: out
