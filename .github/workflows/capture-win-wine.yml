@@ -37,6 +37,7 @@ jobs:
 
   windows:
     needs: build
+    if: ${{ !contains(github.event.head_commit.message, '[wine only]') }}
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -95,7 +96,7 @@ jobs:
       - name: install Wine
         run: |
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends wine wine64 xvfb xauth openbox xdotool imagemagick x11-utils curl fonts-nanum fonts-dejavu-core ca-certificates procps > /dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends wine wine64 xvfb xauth openbox xdotool imagemagick x11-utils curl fonts-nanum fonts-wine fonts-liberation fonts-dejavu-core ca-certificates procps > /dev/null
       - uses: actions/download-artifact@v4
         with:
           name: app
@@ -107,6 +108,7 @@ jobs:
           wine --version | tee out/log.txt
           wineboot -i > out/wineboot.log 2>&1
           for n in "맑은 고딕" "Malgun Gothic" "Segoe UI" "굴림" "Gulim"; do wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' /v "$n" /d NanumGothic /f >/dev/null 2>&1; done
+          for p in "Arial=Liberation Sans" "Microsoft Sans Serif=Liberation Sans" "Consolas=DejaVu Sans Mono"; do wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' /v "${p%%=*}" /d "${p#*=}" /f >/dev/null 2>&1; done
           wineserver -w
           export WINEDLLOVERRIDES="mshtml="   # mscoree must be on: SQLite.Interop.dll (GMap cache) imports it
           t0=$(date +%s%3N)
