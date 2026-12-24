@@ -103,6 +103,7 @@ jobs:
       - name: run and capture
         shell: bash
         run: |
+          set +e +o pipefail   # the window search fails until the window exists
           mkdir -p out; export DISPLAY=:9 WINEDEBUG=-all,err+all WINEDLLOVERRIDES="mscoree,mshtml=" LANG=C.UTF-8 HOME=/root
           Xvfb :9 -screen 0 1100x700x24 & sleep 1; openbox & 
           wine --version | tee out/log.txt
@@ -124,6 +125,7 @@ jobs:
           ps -eo rss,comm,args | grep -i moble | grep -v grep | tee -a out/log.txt
           tail -40 out/app.log
           wineserver -k || true
+          [ -n "$W" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
