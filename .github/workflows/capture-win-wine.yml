@@ -108,6 +108,7 @@ jobs:
           wineboot -i > out/wineboot.log 2>&1
           for n in "맑은 고딕" "Malgun Gothic" "Segoe UI" "굴림" "Gulim"; do wine reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes' /v "$n" /d NanumGothic /f >/dev/null 2>&1; done
           wineserver -w
+          export WINEDLLOVERRIDES="mshtml="   # mscoree must be on: SQLite.Interop.dll (GMap cache) imports it
           t0=$(date +%s%3N)
           wine $APP/Moble_Proj01.exe > out/app.log 2>&1 &
           for i in $(seq 600); do W=$(xdotool search --onlyvisible --name '^MapView$' 2>/dev/null | tail -1); [ -n "$W" ] && break; sleep 0.1; done
